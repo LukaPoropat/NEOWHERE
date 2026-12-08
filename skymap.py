@@ -15,6 +15,22 @@ true from L01, so it must land essentially at the top of the disc.
 Nothing here rejects anything. The horizon mask is drawn as tinted sky, and
 targets inside it are plotted exactly like any other -- see the HARDNESS note
 on the site's horizon mask for why that matters.
+
+Colour, and the four themes
+---------------------------
+Every element carries two things: a presentation attribute (fill="#...") and
+a class. The attributes are the dark palette the map was designed in, so the
+SVG stands on its own -- opened directly, or in a test. On the board it never
+does: the page inlines it into the DOM (the first render through the
+template, every later one through innerHTML), so static/style.css reaches it,
+and a CSS property always beats a presentation attribute. That stylesheet
+repaints each class from the theme's tokens, light or dark. The distance
+classes stay MPC's colours in every theme; only their shade moves, darker on
+a light disc so the marker numbers stay legible.
+
+Markers are coloured through `color` on their <a> and `currentColor` below
+it, so one class -- d-near, d-far, ... -- recolours the dot, its number,
+its poor-sky ring and its rim tick together.
 """
 
 import math
@@ -28,8 +44,8 @@ _SECTOR_WIDTH = 45.0
 
 
 def _site(site):
-    """The site to work on. None means the deployment's default."""
-    return config.DEFAULT_SITE if site is None else site
+    """The site to work on. None means config.SITE, L01."""
+    return config.SITE if site is None else site
 
 
 # --- geometry ---------------------------------------------------------------
@@ -101,6 +117,8 @@ def _interpolate(track, ts):
 # MPC's uncertainty-map palette, so a marker here means what the same colour
 # means on their map. Tuned for luminance on this background rather than
 # copied as literal RGB -- these have to read at a glance on a dome screen.
+# These are the dark-theme shades; style.css carries them as --d-near etc.,
+# with a darker step of each for the light themes.
 DISTANCE_COLOURS = {
     neodistance.NEAR: "#e04b3c",       # red,       < 0.01 AU
     neodistance.CLOSE: "#f0862c",      # orange,    0.01 - 0.05 AU
@@ -109,19 +127,30 @@ DISTANCE_COLOURS = {
     neodistance.UNKNOWN: "#8d97a8",    # no distance could be derived
 }
 
-# Done is deliberately off MPC's list. Green used to mean "this observer has
-# shot it", and now means "more than 0.05 AU away" -- the same colour cannot
-# carry both. White belongs to no distance class, including the magenta MPC
-# has reserved for Jupiter Trojans and not yet implemented.
-DONE_COLOUR = "#ffffff"
+# The class each distance carries, matching the legend's .sw.d-* swatches.
+DISTANCE_CLASSES = {
+    neodistance.NEAR: "d-near",
+    neodistance.CLOSE: "d-close",
+    neodistance.MAIN_BELT: "d-mainbelt",
+    neodistance.FAR: "d-far",
+    neodistance.UNKNOWN: "d-unknown",
+}
+
+# The disc itself. Also the halo round every marker, so the two move together
+# when the theme repaints the sky.
+DISC_COLOUR = "#080a11"
 
 
 def _mark_colour(mark):
     """What colour this marker is drawn in, and why, in one place."""
-    if mark.get("observed"):
-        return DONE_COLOUR
     return DISTANCE_COLOURS.get(mark.get("distance"),
                                 DISTANCE_COLOURS[neodistance.UNKNOWN])
+
+
+def _mark_class(mark):
+    """The class that recolours this marker per theme; see _mark_colour."""
+    return DISTANCE_CLASSES.get(mark.get("distance"),
+                                DISTANCE_CLASSES[neodistance.UNKNOWN])
 
 
 def _distance_phrase(mark):
@@ -231,11 +260,9 @@ def target_marks(rows, tracks, now, site=None):
     not occupy. Silently plotting the nearest row instead is how a map ends up
     showing the whole night's targets at three in the afternoon.
 
-    `site` decides which dome's limits the markers are filtered by. It used to
-    be left off, so the wedges render_svg() draws came from the site being
-    viewed while the markers were filtered against config.DEFAULT_SITE -- with
-    one observatory configured those are the same object, and with two they
-    are not.
+    `site` decides which dome's limits the markers are filtered by, and must
+    be the same site render_svg() draws the wedges for: a test that hands in
+    a modified copy of config.SITE gets markers and wedges that agree.
     """
     s = _site(site)
     marks = []
@@ -250,7 +277,6 @@ def target_marks(rows, tracks, now, site=None):
         delta = _distance_at(track, now)
         common = {
             "desig": r["desig"], "index": i,
-            "observed": bool(r.get("observed")),
             "vmag": r.get("vmag"), "score": r.get("score"),
             "delta_au": delta,
             "distance": neodistance.colour(delta, r.get("mb_score")),
@@ -359,7 +385,8 @@ def _moon_glyph(mx, my, r, illum):
     rx, sweep = lune(illum, r)
     return (f'<path d="M{mx:.1f} {my - r:.1f} A{r:.1f} {r:.1f} 0 0 1 '
             f'{mx:.1f} {my + r:.1f} A{rx:.1f} {r:.1f} 0 0 {sweep} '
-            f'{mx:.1f} {my - r:.1f} Z" fill="#e8ecf5" fill-opacity=".92"/>')
+            f'{mx:.1f} {my - r:.1f} Z" fill="#e8ecf5" fill-opacity=".92" '
+            f'class="sm-moonlit"/>')
 
 
 def _rise_label(m, fmt, fmtdt):
@@ -414,20 +441,25 @@ def backdrop_svg(size=None, site=None):
     s = _site(site)
     size, radius, cx, cy = _frame(size)
 
+    # Classes go last in each tag, after the geometry and the fallback paint,
+    # so nothing that reads an element's leading attributes sees a change.
     p = [f'<svg viewBox="0 0 {size} {size}" width="100%" '
          f'style="max-width:{size}px;display:block;margin:0 auto" role="img" '
-         f'aria-label="All-sky map of tonight\'s targets, north up, east right">',
+         f'aria-label="All-sky map of tonight\'s targets, north up, east right" '
+         f'class="skymap">',
          # Hatching for the keep-out wedges. Deliberately a different visual
          # language from the flat pink of the advisory mask: one means poor
          # sky, the other means the mount can be damaged, and they must not be
          # mistaken for each other at a glance in a dark dome.
          '<defs><pattern id="keepout" width="7" height="7" '
          'patternUnits="userSpaceOnUse" patternTransform="rotate(45)">'
-         '<rect width="7" height="7" fill="rgba(207,97,84,.13)"/>'
+         '<rect width="7" height="7" fill="rgba(207,97,84,.13)" '
+         'class="sm-hatch-bg"/>'
          '<line x1="0" y1="0" x2="0" y2="7" stroke="#cf6154" '
-         'stroke-opacity=".55" stroke-width="2"/></pattern></defs>',
-         f'<circle cx="{cx}" cy="{cy}" r="{radius:.1f}" fill="#080a11" '
-         f'stroke="#242b3a"/>']
+         'stroke-opacity=".55" stroke-width="2" class="sm-hatch"/>'
+         '</pattern></defs>',
+         f'<circle cx="{cx}" cy="{cy}" r="{radius:.1f}" fill="{DISC_COLOUR}" '
+         f'stroke="#242b3a" class="sm-disc"/>']
 
     # --- horizon mask, drawn rather than enforced ---
     for idx, (a0, a1, minalt, hardness, why) in enumerate(s.horizon_mask):
@@ -435,6 +467,10 @@ def backdrop_svg(size=None, site=None):
         hard = hardness == "hard"
         fill = "rgba(207,97,84,.20)" if hard else (
             "rgba(207,97,84,.15)" if minalt is None else "rgba(207,97,84,.085)")
+        # The same three strengths as the fallback fills, as classes, so the
+        # stylesheet can keep them apart in the theme's own red.
+        strength = "sm-mask-hard" if hard else (
+            "sm-mask-all" if minalt is None else "sm-mask-low")
         # The sector's own reason rather than a guess: "light pollution" was
         # true of L01's north and is not a fact about anybody else's sky.
         label = ("cannot point" if hard else
@@ -443,7 +479,8 @@ def backdrop_svg(size=None, site=None):
         if why:
             label += f" &#8212; {escape(str(why))}"
         p.append(f'<path d="{_wedge_path(cx, cy, radius, r_in, a0, a0 + _SECTOR_WIDTH)}" '
-                 f'fill="{fill}"><title>{escape(str(s.sector_names[idx]))} &#8212; '
+                 f'fill="{fill}" class="sm-mask {strength}">'
+                 f'<title>{escape(str(s.sector_names[idx]))} &#8212; '
                  f'{label}</title></path>')
 
     # --- keep-out wedges, over the advisory mask and under everything else ---
@@ -452,7 +489,7 @@ def backdrop_svg(size=None, site=None):
         r_in = _radius_for(min_alt, radius)
         p.append(f'<path d="{_wedge_path(cx, cy, radius, r_in, start, start + span)}" '
                  f'fill="url(#keepout)" stroke="#cf6154" stroke-opacity=".5" '
-                 f'stroke-width="1.2"><title>Keep out &#8212; '
+                 f'stroke-width="1.2" class="sm-keepout"><title>Keep out &#8212; '
                  f'{escape(str(reason))}. '
                  f'Below {min_alt:.0f}&#176; between azimuth {start:.0f}&#176; '
                  f'and {end:.0f}&#176;, the telescope must not be pointed here.'
@@ -462,26 +499,32 @@ def backdrop_svg(size=None, site=None):
     for alt in config.SKYMAP_RINGS:
         rr = _radius_for(alt, radius)
         p.append(f'<circle cx="{cx}" cy="{cy}" r="{rr:.1f}" fill="none" '
-                 f'stroke="#1b2230"/>')
+                 f'stroke="#1b2230" class="sm-ring"/>')
         p.append(f'<text x="{cx + 3:.1f}" y="{cy - rr + 10:.1f}" fill="#4a5468" '
-                 f'font-size="8.5" font-family="monospace">{alt}&#176;</text>')
+                 f'font-size="8.5" font-family="monospace" '
+                 f'class="sm-ringlabel">{alt}&#176;</text>')
 
     for idx, name in enumerate(s.sector_names):
         az = idx * _SECTOR_WIDTH
         x0, y0 = _polar(cx, cy, radius, az)
         p.append(f'<line x1="{cx}" y1="{cy}" x2="{x0:.1f}" y2="{y0:.1f}" '
-                 f'stroke="#161c28"/>')
+                 f'stroke="#161c28" class="sm-spoke"/>')
         lx, ly = _polar(cx, cy, radius + 15, az)
         weight = "700" if len(name) == 1 else "500"
         p.append(f'<text x="{lx:.1f}" y="{ly + 3.5:.1f}" fill="#808b9d" '
                  f'font-size="{10.5 if len(name) == 1 else 9}" font-weight="{weight}" '
-                 f'text-anchor="middle" font-family="monospace">{name}</text>')
+                 f'text-anchor="middle" font-family="monospace" '
+                 f'class="sm-compass">{name}</text>')
 
     return "".join(p)
 
 
+def _default_target_href(desig):
+    return "/target/" + desig
+
+
 def dynamic_svg(marks, moon=None, size=None, localt=None, site=None,
-                localdt=None):
+                localdt=None, target_href=None):
     """Only the half of the map that moves: the moon and the markers.
 
     One of these is a replay frame. `marks` must already be what
@@ -490,21 +533,27 @@ def dynamic_svg(marks, moon=None, size=None, localt=None, site=None,
     observatory's own limits applied position by position, and nothing
     downstream of here is allowed to re-decide them. See the module note on
     target_marks() and skyframes.py.
+
+    `target_href` maps a designation to the URL its marker links to. The app
+    passes its own, so a marker follows the board under a URL prefix and into
+    a static export; without one it is the unprefixed /target/<desig>.
     """
     s = _site(site)
     size, radius, cx, cy = _frame(size)
     fmt = localt or (lambda ts: "")
     fmtdt = localdt or (lambda ts: "")
+    href = target_href or _default_target_href
     p = []
 
     # --- moon ---
     if moon and moon["alt"] > 0:
         for pts in _moon_locus(moon, cx, cy, radius, site=s):
             p.append(f'<polyline points="{pts}" fill="none" stroke="#5fc9d4" '
-                     f'stroke-opacity=".55" stroke-dasharray="4 4"/>')
+                     f'stroke-opacity=".55" stroke-dasharray="4 4" '
+                     f'class="sm-moonsep"/>')
         mx, my = project(moon["az"], moon["alt"], cx, cy, radius)
         p.append(f'<circle cx="{mx:.1f}" cy="{my:.1f}" r="9" fill="#0a0c14" '
-                 f'stroke="#5fc9d4" stroke-opacity=".5"/>')
+                 f'stroke="#5fc9d4" stroke-opacity=".5" class="sm-moonbg"/>')
         p.append(_moon_glyph(mx, my, 8.0, moon["illum"]))
         p.append(f'<circle cx="{mx:.1f}" cy="{my:.1f}" r="10" fill="none" '
                  f'pointer-events="all"><title>Moon &#8212; '
@@ -516,35 +565,38 @@ def dynamic_svg(marks, moon=None, size=None, localt=None, site=None,
     # --- targets ---
     for m in marks:
         colour = _mark_colour(m)
+        kind = _mark_class(m)
         if m["up"]:
             x, y = project(m["az"], m["alt"], cx, cy, radius)
-            p.append(f'<a href="/target/{m["desig"]}" class="mk" '
+            p.append(f'<a href="{escape(href(m["desig"]))}" class="mk {kind}" '
                      f'data-desig="{m["desig"]}">')
             p.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5.5" '
-                     f'fill="{colour}" fill-opacity=".9" stroke="#080a11" '
-                     f'stroke-width="1.2"/>')
+                     f'fill="{colour}" fill-opacity=".9" '
+                     f'stroke="{DISC_COLOUR}" stroke-width="1.2" '
+                     f'class="mk-dot"/>')
             if m["mask"]:
                 p.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="9" fill="none" '
                          f'stroke="{colour}" stroke-opacity=".45" '
-                         f'stroke-dasharray="2 2"/>')
+                         f'stroke-dasharray="2 2" class="mk-poor"/>')
             p.append(f'<text x="{x + 9:.1f}" y="{y - 6:.1f}" fill="{colour}" '
-                     f'font-size="9.5" font-family="monospace">{m["index"]}</text>')
+                     f'font-size="9.5" font-family="monospace" '
+                     f'class="mk-n">{m["index"]}</text>')
             p.append(f'<title>{m["desig"]} &#8212; altitude {m["alt"]:.0f}&#176;, '
                      f'azimuth {m["az"]:.0f}&#176;, V {m["vmag"]:.1f}, '
                      f'score {m["score"]}'
                      f'{_distance_phrase(m)}'
                      f'{" &#8212; in light-polluted sky" if m["mask"] else ""}'
-                     f'{" &#8212; observed" if m["observed"] else ""}</title>')
+                     f'</title>')
             p.append("</a>")
         else:
             x0, y0 = _polar(cx, cy, radius + 1, m["az"])
             x1, y1 = _polar(cx, cy, radius + 8, m["az"])
             tx, ty = _polar(cx, cy, radius + 8, m["az"])
-            p.append(f'<a href="/target/{m["desig"]}" class="mk tick" '
+            p.append(f'<a href="{escape(href(m["desig"]))}" class="mk tick {kind}" '
                      f'data-desig="{m["desig"]}">')
             p.append(f'<line x1="{x0:.1f}" y1="{y0:.1f}" x2="{x1:.1f}" '
                      f'y2="{y1:.1f}" stroke="{colour}" stroke-opacity=".75" '
-                     f'stroke-width="2"/>')
+                     f'stroke-width="2" class="mk-tick"/>')
             p.append(f'<circle cx="{tx:.1f}" cy="{ty:.1f}" r="7" fill="none" '
                      f'pointer-events="all"/>')
             p.append(f'<title>{m["desig"]} &#8212; not yet up, first above '
@@ -557,7 +609,7 @@ def dynamic_svg(marks, moon=None, size=None, localt=None, site=None,
 
 
 def render_svg(marks, moon=None, size=None, localt=None, site=None,
-               localdt=None):
+               localdt=None, target_href=None):
     """The whole map. `localt` formats a unix timestamp for rise labels, and
     `localdt` the same instant with its date, for a rise on another night.
 
@@ -569,5 +621,5 @@ def render_svg(marks, moon=None, size=None, localt=None, site=None,
     return (backdrop_svg(size, site)
             + f'<g class="{DYNAMIC_CLASS}">'
             + dynamic_svg(marks, moon, size=size, localt=localt, site=site,
-                          localdt=localdt)
+                          localdt=localdt, target_href=target_href)
             + "</g></svg>")

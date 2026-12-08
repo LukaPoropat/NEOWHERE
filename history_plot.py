@@ -33,7 +33,7 @@ def _ticks(lo, hi, max_ticks=5, min_step=0.0):
 
 
 def line_svg(points, label, color="#5fc9d4", size_w=1100, size_h=220,
-             fmt="{:.1f}", y_max=None):
+             fmt="{:.1f}", y_max=None, series=None):
     """points: [(unix_ts, value), ...], oldest first. None values are
     dropped rather than plotted, since a missing reading is not zero.
 
@@ -49,6 +49,11 @@ def line_svg(points, label, color="#5fc9d4", size_w=1100, size_h=220,
     would otherwise make a run of near-100 scores look like it still has
     room to climb. The bottom is always padded off the data as usual --
     only the top is ever fixed.
+
+    `color` is the dark-theme fallback. `series` names the metric (app.py's
+    HISTORY_METRICS key); the page inlines this SVG, and static/style.css
+    gives each named series its own --hp-<key> shade per theme, along with
+    the frame, grid and labels through their pl-* classes.
     """
     pts = [(t, v) for t, v in points if v is not None]
     if len(pts) < 2:
@@ -81,19 +86,21 @@ def line_svg(points, label, color="#5fc9d4", size_w=1100, size_h=220,
     parts = [
         f'<svg viewBox="0 0 {size_w} {size_h}" width="100%" '
         f'style="display:block;height:auto" preserveAspectRatio="xMidYMid meet" '
-        f'role="img" aria-label="{label} over time">',
+        f'role="img" aria-label="{label} over time" '
+        f'class="plot hp{f" hp-series hp-{series}" if series else ""}">',
         f'<rect x="{pad_l}" y="{pad_t}" width="{inner_w}" height="{inner_h}" '
-        f'fill="#0a0c14" stroke="#242b3a"/>',
+        f'fill="#0a0c14" stroke="#242b3a" class="pl-frame"/>',
     ]
 
     for v in _ticks(lo, hi, min_step=min_step):
         yy = py(v)
         if pad_t <= yy <= pad_t + inner_h:
             parts.append(f'<line x1="{pad_l}" y1="{yy:.1f}" x2="{pad_l + inner_w}" '
-                         f'y2="{yy:.1f}" stroke="#171d28"/>')
+                         f'y2="{yy:.1f}" stroke="#171d28" class="pl-grid"/>')
             parts.append(f'<text x="{pad_l - 6}" y="{yy + 4:.1f}" fill="#556074" '
                          f'font-size="11" text-anchor="end" '
-                         f'font-family="monospace">{fmt.format(v)}</text>')
+                         f'font-family="monospace" class="pl-label">'
+                         f'{fmt.format(v)}</text>')
 
     # More time ticks than the old fixed-size version could fit -- a wide
     # canvas has the room, and a sparse axis would look empty rather than
@@ -103,23 +110,24 @@ def line_svg(points, label, color="#5fc9d4", size_w=1100, size_h=220,
         ts = t0 + tspan * i / n_ticks
         xx = px(ts)
         parts.append(f'<line x1="{xx:.1f}" y1="{pad_t}" x2="{xx:.1f}" '
-                     f'y2="{pad_t + inner_h}" stroke="#171d28"/>')
+                     f'y2="{pad_t + inner_h}" stroke="#171d28" class="pl-grid"/>')
         lbl = time.strftime("%m-%d %H:%M", time.gmtime(ts))
         parts.append(f'<text x="{xx:.1f}" y="{pad_t + inner_h + 16}" '
                      f'fill="#556074" font-size="9.5" text-anchor="middle" '
-                     f'font-family="monospace">{lbl}</text>')
+                     f'font-family="monospace" class="pl-label">{lbl}</text>')
 
     path = " ".join(f'{"M" if i == 0 else "L"}{px(t):.1f},{py(v):.1f}'
                     for i, (t, v) in enumerate(pts))
     parts.append(f'<path d="{path}" fill="none" stroke="{color}" '
-                 f'stroke-width="2"/>')
+                 f'stroke-width="2" class="hp-line"/>')
     for t, v in pts:
         parts.append(f'<circle cx="{px(t):.1f}" cy="{py(v):.1f}" r="2.6" '
-                     f'fill="{color}"><title>'
+                     f'fill="{color}" class="hp-pt"><title>'
                      f'{time.strftime("%Y-%m-%d %H:%M", time.gmtime(t))} UT '
                      f'&#8212; {label} {fmt.format(v)}</title></circle>')
 
     parts.append(f'<text x="{pad_l + 4}" y="{pad_t + 12}" fill="{color}" '
-                 f'font-size="12" font-family="monospace">{label}</text>')
+                 f'font-size="12" font-family="monospace" '
+                 f'class="hp-title">{label}</text>')
     parts.append("</svg>")
     return "".join(parts)

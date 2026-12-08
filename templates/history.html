@@ -3,11 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>History &mdash; WhichNEO</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<title>History &mdash; NEOWHERE</title>
+{% include "_head.html" %}
 </head>
 <body>
-<div class="wrap">
+{% include "_site_header.html" %}
+<div class="wrap" id="main">
 
 {% set page_heading %}NEOCP <b>history</b>{% endset %}
 {% set page_subtitle %}Every value NEOCP has reported for every object, since polling began{% endset %}
@@ -21,7 +22,6 @@
       <div class="v">{{ summary.total_snapshots }}</div></div>
     <div class="stat"><div class="k">Download</div>
       <div class="v">
-        <a class="chip" href="{{ url_for('history_download_db') }}">.db</a>
         <a class="chip" href="{{ url_for('history_download_csv') }}">.csv</a>
       </div></div>
   </div>
@@ -86,6 +86,10 @@
 {% include "_footer.html" %}
 </div>
 <script>
+// Where this page fetches from, handed over by the app so it works under a
+// URL prefix.
+const URLS = {{ urls|tojson }};
+
 // Charts stay delegated to the tbody itself (rather than bound per-button)
 // since updateResults() below replaces the tbody's contents wholesale on
 // every filter/sort change -- per-row listeners would be lost each time.
@@ -99,7 +103,9 @@ document.getElementById('history-rows').addEventListener('click', async (ev) => 
     const cell = row.querySelector('td');
     cell.textContent = 'Loading…';
     try {
-      const resp = await fetch('/history/charts/' + encodeURIComponent(row.dataset.desig));
+      // The URL is the row's own, from the app, prefix and all.
+      const resp = await fetch(row.dataset.charts);
+      if (!resp.ok) throw new Error(resp.status);
       cell.innerHTML = await resp.text();
       row.dataset.loaded = '1';
     } catch (e) {
@@ -271,7 +277,7 @@ async function computeSuggestions() {
   }
 
   if (fieldDef.key === 'desig' && parsed.value.length >= 1) {
-    const resp = await fetch('/history/suggest?field=desig&q=' + encodeURIComponent(parsed.value));
+    const resp = await fetch(URLS.suggest + '?field=desig&q=' + encodeURIComponent(parsed.value));
     if (mySeq !== suggestSeq) return;   // a newer keystroke has since fired
     const matches = await resp.json();
     showSuggestions(matches.map(v => ({
@@ -353,7 +359,7 @@ async function updateResults() {
   if (!sortAsc) params.set('dir', 'desc');
   const q = filters.map(f => `${f.field}${f.op}${f.value}`).join(' ');
   if (q) params.set('q', q);
-  const resp = await fetch('/history/rows?' + params.toString());
+  const resp = await fetch(URLS.rows + '?' + params.toString());
   document.getElementById('history-rows').innerHTML = await resp.text();
   const qs = params.toString();
   window.history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : ''));

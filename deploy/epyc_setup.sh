@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Install WhichNEO as systemd --user services. No root required.
+# Install NEOWHERE as systemd --user services. No root required.
 # Run from the repository root ON the host:  ./deploy/epyc_setup.sh
 set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VENV="$APP_DIR/.venv"
 PY="$VENV/bin/python3"
-PORT="${WHICHNEO_PORT:-8080}"
+PORT="${NEOWHERE_PORT:-8080}"
 UNIT_DIR="$HOME/.config/systemd/user"
 
-echo "Installing WhichNEO from $APP_DIR (port $PORT)"
+echo "Installing NEOWHERE from $APP_DIR (port $PORT)"
 
 if [ ! -x "$PY" ]; then
   echo "==> creating virtualenv"
@@ -27,25 +27,26 @@ echo "==> priming the database (first cycle may take ~1 minute)"
 
 mkdir -p "$UNIT_DIR"
 
-cat > "$UNIT_DIR/whichneo-update.service" <<EOF
+cat > "$UNIT_DIR/neowhere-update.service" <<EOF
 [Unit]
-Description=WhichNEO NEOCP update cycle (L01 Tican)
+Description=NEOWHERE NEOCP update cycle (L01 Tican)
 After=network-online.target
 
 [Service]
 Type=oneshot
 WorkingDirectory=$APP_DIR
 ExecStart=$PY update_neocp.py
-TimeoutStartSec=280
+TimeoutStartSec=540
+SuccessExitStatus=75
 EOF
 
-cat > "$UNIT_DIR/whichneo-update.timer" <<EOF
+cat > "$UNIT_DIR/neowhere-update.timer" <<EOF
 [Unit]
-Description=Run the WhichNEO NEOCP update every 5 minutes
+Description=Run the NEOWHERE NEOCP update every 10 minutes
 
 [Timer]
 OnBootSec=2min
-OnUnitActiveSec=5min
+OnUnitActiveSec=10min
 AccuracySec=10s
 Persistent=true
 
@@ -53,15 +54,15 @@ Persistent=true
 WantedBy=default.target
 EOF
 
-cat > "$UNIT_DIR/whichneo-web.service" <<EOF
+cat > "$UNIT_DIR/neowhere-web.service" <<EOF
 [Unit]
-Description=WhichNEO observer board (L01 Tican)
+Description=NEOWHERE observer board (L01 Tican)
 After=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=$APP_DIR
-Environment=WHICHNEO_PORT=$PORT
+Environment=NEOWHERE_PORT=$PORT
 ExecStart=$PY -m waitress --host=0.0.0.0 --port=$PORT --threads=8 app:app
 Restart=always
 RestartSec=5
@@ -72,7 +73,7 @@ EOF
 
 echo "==> enabling services"
 systemctl --user daemon-reload
-systemctl --user enable --now whichneo-update.timer whichneo-web.service
+systemctl --user enable --now neowhere-update.timer neowhere-web.service
 
 # Without lingering, everything stops the moment you log out.
 if ! loginctl show-user "$USER" 2>/dev/null | grep -q 'Linger=yes'; then
@@ -83,8 +84,8 @@ fi
 
 echo
 echo "Done. Check it:"
-echo "  systemctl --user status whichneo-web.service"
-echo "  systemctl --user list-timers whichneo-update.timer"
+echo "  systemctl --user status neowhere-web.service"
+echo "  systemctl --user list-timers neowhere-update.timer"
 echo "  curl -s localhost:$PORT/status | python3 -m json.tool"
 echo
 echo "View it from your laptop:"

@@ -5,6 +5,5 @@ numpy>=1.24
 beautifulsoup4>=4.12
 lxml>=5.0
 waitress>=3.0
-# Password hashing. argon2id is the default and the one we use; the pure-C
-# binding means the cost parameters are real rather than aspirational.
-argon2-cffi>=23.1
+# Needed on Windows (and slim images) for ZoneInfo("Europe/Zagreb").
+tzdata

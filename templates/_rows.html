@@ -2,7 +2,7 @@
 {# data-row keys the row so the 20-second poll can patch the cells that
    actually changed instead of rebuilding all ~2700 of them. data-desig is
    not usable for that: it is only present when the target is observable. #}
-<tr class="{{ '' if r.observable else 'gone' }}{{ ' done' if r.observed else '' }}{{ ' row-hidden' if r.hidden else '' }}"
+<tr class="{{ '' if r.observable else 'gone' }}"
     data-row="{{ r.desig }}"
     {% if r.observable %}data-desig="{{ r.desig }}"{% endif %}>
   <td class="l idx">{{ loop.index }}</td>
@@ -15,12 +15,6 @@
   <td class="l nm">
     <a href="{{ url_for('target_detail', desig=r.desig) }}">{{ r.desig }}</a>
     {% if r.is_new %} <span class="pill new">new</span>{% endif %}
-    {# Observer state is per account, so a target another observer has already
-       shot still sits in your list looking outstanding. This is the only thing
-       standing between that and two twenty-minute integrations on the same
-       object, so it is on the designation rather than tucked in the actions. #}
-    {% if r.others_observed %} <span class="pill byother"
-        title="Already marked done by {{ r.others_names }}. Their marks are their own &mdash; this target is still outstanding on your list.">done by {{ r.others_names }}</span>{% endif %}
     {% if r.crosscheck and not r.crosscheck.ok %} <span class="pill xc">xcheck</span>{% endif %}
   </td>
 
@@ -52,6 +46,7 @@
      with no posterior (shown as a dash carrying the reason), and one not
      scored at all. Collapsing the last two would hide whether ds42 has an
      opinion or has simply not looked yet. #}
+  {% if show_ds42 %}
   <td class="ds42">
     {%- if r.p_neo is not none -%}
       <span title="ds42 p(NEO) = {{ '%.4f'|format(r.p_neo) }} from {{ r.ds42_n_obs }} observation(s) of the discovery tracklet{% if r.ds42_status != 'ok' %} — status {{ r.ds42_status }}{% endif %}">{{ '%.3f'|format(r.p_neo) }}</span>
@@ -61,6 +56,7 @@
       <span class="dim" title="Not scored by ds42. Objects rejected before their astrometry is fetched never reach it.">&middot;</span>
     {%- endif -%}
   </td>
+  {% endif %}
   <td>{{ '%.1f'|format(r.vmag) }}</td>
   <td class="expo"
       title="{{ r.frames }} frames of {{ r.frame_sec }} s, from {{ '%.2f'|format(r.frame_motion) if r.frame_motion else '?' }}&Prime;/min at best altitude &mdash; obsExposure (the legacy magnitude figure) says {{ '%.0f'|format(r.exposure_min) if r.exposure_min else '—' }} min, which is not the instruction">
@@ -85,8 +81,7 @@
   <td>{{ '%.2f'|format(r.score_total) }}</td>
 
   <td class="l">
-    {% if r.observed %}<span class="pill ob">observed</span>
-    {% elif r.observable and r.live_row_is_now %}<span class="pill go">GO</span>
+    {% if r.observable and r.live_row_is_now %}<span class="pill go">GO</span>
     {% elif r.observable %}
       {# Observable tonight, but not at this moment -- it has not risen into
          its window yet, or the window has closed behind it, or it has moved
@@ -99,24 +94,19 @@
   </td>
 
   <td>
-    <form method="post" action="{{ url_for('mark', desig=r.desig) }}" class="acts">
-      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <div class="acts">
       {% if r.plan_block %}
       <button type="button" class="ghost" data-plan="{{ r.desig }}"
               title="Show this target's plan entry">plan</button>
       {% endif %}
-      {% if r.observed %}<button name="action" value="unobserved">undo</button>
-      {% else %}<button name="action" value="observed">done</button>{% endif %}
-      {% if r.hidden %}<button name="action" value="restore">restore</button>
-      {% else %}<button name="action" value="hide">hide</button>{% endif %}
-    </form>
+    </div>
   </td>
 </tr>
 
 {% if r.plan_block %}
 <tr class="planrow" id="plan-{{ r.desig }}" data-row="plan-{{ r.desig }}" hidden>
   <td></td>
-  <td colspan="17">
+  <td colspan="{{ 17 if show_ds42 else 16 }}">
     <div class="planwrap">
       <pre id="blk-{{ r.desig }}">{{ r.plan_block }}</pre>
       <button type="button" class="ghost copy" data-copy="blk-{{ r.desig }}">copy</button>
@@ -125,5 +115,5 @@
 </tr>
 {% endif %}
 {% else %}
-<tr data-row="__empty__"><td colspan="18" class="empty">No targets yet &mdash; has the updater run?</td></tr>
+<tr data-row="__empty__"><td colspan="{{ 18 if show_ds42 else 17 }}" class="empty">No targets yet &mdash; has the updater run?</td></tr>
 {% endfor %}

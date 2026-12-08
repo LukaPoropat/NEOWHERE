@@ -14,25 +14,21 @@ observations actually change the solution.
 import calendar
 import datetime as dt
 import re
-from concurrent.futures import ThreadPoolExecutor
 
-import requests
 from bs4 import BeautifulSoup
 
 import config
+import mpchttp
 import neodistance
-
-_UA = {"User-Agent": "visnjan_whichneo/0.2 "
-                     "(Visnjan Observatory L01 follow-up planning)"}
 
 
 def _site(site):
-    """The site to work on. None means the deployment's default.
+    """The site to work on. None means config.SITE, L01.
 
     MPC computes an ephemeris for one observatory code, so every fetch here
-    is per-site -- it is the only per-site request the update cycle makes.
+    is for L01's code -- the only per-object request the update cycle makes.
     """
-    return config.DEFAULT_SITE if site is None else site
+    return config.SITE if site is None else site
 
 # Version of the cached payload's CONTENT, not its shape. Bump it whenever a
 # parser changes what we would extract from the same page, so every cached
@@ -162,7 +158,7 @@ def track(lines, h=None):
     the objects whose colour matters.
 
     The sky map redraws on every page load so its positions are current
-    rather than up to five minutes stale, which means re-reading the cached
+    rather than up to ten minutes stale, which means re-reading the cached
     ephemeris of every observable target on each request. Building full Row
     objects for that is wasted work -- the map needs three numbers per line.
 
@@ -299,8 +295,15 @@ def from_lines(desig, lines, offsets_url=None, map_url=None,
 
 
 def signature(target):
-    """Changes only when new astrometry has altered the solution, which is
-    the only reason to re-request an ephemeris.
+    """Changes whenever MPC posts new astrometry for the object, which is
+    the reason to re-request its ephemeris -- and its observations, which is
+    how L01's own measurements are noticed and the object leaves the board
+    (ALREADY_OBSERVED) on the first cycle after MPC posts them.
+
+    The observation count and the arc, and the line's "Added/Updated <date>"
+    note, which MPC rewrites on every re-posting -- so even astrometry that
+    replaced other measurements without changing the count or the arc is
+    caught.
 
     Deliberately excludes not_seen_days. That field is the age of the last
     observation, so it advances with the wall clock even when nothing about
@@ -308,19 +311,20 @@ def signature(target):
     ephemeris on every cycle, which silently disabled the cache entirely and
     turned a two-second update into eighty.
     """
-    return f"{target['nobs']}|{target['arc_days']}"
+    return (f"{target['nobs']}|{target['arc_days']}|"
+            f"{(target.get('update_note') or '').strip()}")
 
 
 def _post(desig, timeout=None, site=None):
     s = _site(site)
-    return requests.post(
+    return mpchttp.post(
         config.EPHEMERIS_URL,
         data={"mb": -30, "mf": 30, "dl": -90, "du": 90, "nl": 0, "nu": 100,
               "sort": "d", "W": "j", "obj": desig, "Parallax": 1,
               "obscode": s.obscode, "int": 1, "start": 0, "raty": "a",
               "mot": "m", "dmot": "p", "out": "f", "sun": "x",
               "oalt": int(s.mpc_server_min_alt)},
-        timeout=timeout or config.EPHEMERIS_TIMEOUT_S, headers=_UA)
+        timeout=timeout or config.EPHEMERIS_TIMEOUT_S)
 
 
 def parse(desig, html_text):
@@ -359,11 +363,14 @@ def parse(desig, html_text):
 
 
 def fetch(desig, site=None):
-    """Fetch and parse one object's ephemeris. Never raises."""
+    """Fetch and parse one object's ephemeris. Raises only MPCTrouble,
+    which must end the cycle; any other failure is the object's own."""
     try:
         r = _post(desig, site=site)
         r.raise_for_status()
         return parse(desig, r.text)
+    except mpchttp.MPCTrouble:
+        raise
     except Exception as e:
         return ObjectEphemeris(desig, [], error=f"{type(e).__name__}: {e}")
 
@@ -373,43 +380,45 @@ def _post_gap_fill(desig, timeout=None, site=None):
 
     Scoped deliberately: this exists only to fill holes in moonplot.py's
     chart when the object dips under the site's mpc_server_min_alt for part
-    of the night (see update_neocp.py's _aux and app.py's target_detail, the
-    only two callers of this and fetch_gap_fill below). The filter cascade,
+    of the night (see update_neocp.py, whose _fetch_object and _run_site are
+    the only callers of fetch_gap_fill below). The filter cascade,
     the sky map, and the uncertainty plot all keep reading the normal oalt=20
     fetch untouched, so loosening the floor here changes nothing about what
     gets filtered, ranked, or drawn anywhere else.
     """
-    return requests.post(
+    return mpchttp.post(
         config.EPHEMERIS_URL,
         data={"mb": -30, "mf": 30, "dl": -90, "du": 90, "nl": 0, "nu": 100,
               "sort": "d", "W": "j", "obj": desig, "Parallax": 1,
               "obscode": _site(site).obscode, "int": 1, "start": 0,
               "raty": "a",
               "mot": "m", "dmot": "p", "out": "f", "sun": "x", "oalt": -90},
-        timeout=timeout or config.EPHEMERIS_TIMEOUT_S, headers=_UA)
+        timeout=timeout or config.EPHEMERIS_TIMEOUT_S)
 
 
 def fetch_gap_fill(desig, site=None):
-    """The same object's ephemeris with no altitude floor. Never raises;
-    an empty ObjectEphemeris on failure, exactly like fetch()."""
+    """The same object's ephemeris with no altitude floor. Raises only
+    MPCTrouble; an empty ObjectEphemeris on any other failure, exactly like
+    fetch()."""
     try:
         r = _post_gap_fill(desig, site=site)
         r.raise_for_status()
         return parse(desig, r.text)
+    except mpchttp.MPCTrouble:
+        raise
     except Exception as e:
         return ObjectEphemeris(desig, [], error=f"{type(e).__name__}: {e}")
 
 
-def fetch_many(desigs, workers=None, site=None):
-    """Fetch several objects concurrently, politely."""
-    desigs = list(desigs)
-    if not desigs:
-        return {}
+def fetch_many(desigs, site=None):
+    """Fetch several objects, one after another -- never in parallel; the
+    pause between requests is mpchttp's."""
     s = _site(site)
-    with ThreadPoolExecutor(
-            max_workers=workers or config.EPHEMERIS_WORKERS) as pool:
-        return {e.desig: e
-                for e in pool.map(lambda d: fetch(d, site=s), desigs)}
+    out = {}
+    for d in desigs:
+        e = fetch(d, site=s)
+        out[e.desig] = e
+    return out
 
 
 # --- auxiliary pages -------------------------------------------------------
@@ -444,13 +453,15 @@ def offsets(offsets_url):
     if not offsets_url:
         return None
     try:
-        r = requests.get(offsets_url, timeout=config.NEOCP_TIMEOUT_S, headers=_UA)
+        r = mpchttp.get(offsets_url, timeout=config.NEOCP_TIMEOUT_S)
         r.raise_for_status()
         pre = BeautifulSoup(r.text, "lxml").find("pre")
         if pre is None:
             return None
         pts = [(int(a), int(b)) for a, b in _OFFSET_RE.findall(pre.get_text())]
         return pts or None
+    except mpchttp.MPCTrouble:
+        raise
     except Exception:
         return None
 
@@ -485,11 +496,12 @@ def observations(observations_url, mpc_code=None, site=None):
         return None
     code = mpc_code or _site(site).obscode
     try:
-        r = requests.get(observations_url, timeout=config.NEOCP_TIMEOUT_S,
-                         headers=_UA)
+        r = mpchttp.get(observations_url, timeout=config.NEOCP_TIMEOUT_S)
         r.raise_for_status()
         pre = BeautifulSoup(r.text, "lxml").find("pre")
         text = pre.get_text() if pre else r.text
+    except mpchttp.MPCTrouble:
+        raise
     except Exception:
         return None
 

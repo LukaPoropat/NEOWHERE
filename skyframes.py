@@ -44,13 +44,11 @@ two-minute steps (241 instants): 1.6 s for the moon, 66 ms for the markers.
 A 300-second cycle does not notice it.
 
 frames() is the cheap half and runs PER REQUEST, because the other half of a
-marker is not about the instant at all. Its colour says whether the viewer
-(or anybody) has observed that target, its number is its place in the queue
+marker is not about the instant at all. Its number is its place in the queue
 under the sort this viewer chose, and which targets appear at all depends on
-this viewer's range filters. Baking those into the cache would mean marking a
-target observed did not recolour the replay until the next cycle -- a replay
-disagreeing with the board beside it. Measured: 47 ms for the live board's
-six targets, 118 ms for a synthetic thirty.
+this viewer's range filters. Baking those into the cache would give a replay
+numbered differently from the board beside it. Measured: 47 ms for the live
+board's six targets, 118 ms for a synthetic thirty.
 """
 
 import observability
@@ -67,7 +65,7 @@ GRID_STEP_S = 120
 # The fields of a target_marks() mark that describe the QUEUE ROW rather than
 # the instant. These are the ones frames() re-injects per request, so they
 # are deliberately NOT stored: see the module note above.
-_PER_REQUEST = ("desig", "index", "observed", "vmag", "score")
+_PER_REQUEST = ("desig", "index", "vmag", "score")
 
 PAYLOAD_VERSION = 1
 
@@ -117,8 +115,8 @@ def build(rows, tracks, start_ts, end_ts, site=None, step=GRID_STEP_S):
 def covers(blob, desigs):
     """Can this payload draw every one of these targets?
 
-    A subset is fine and is the normal case -- range filters and the
-    observed/hidden toggles narrow what a viewer sees. A target the cache has
+    A subset is fine and is the normal case -- range filters narrow what a
+    viewer sees. A target the cache has
     never heard of is not fine: it appeared after the payload was built, and
     drawing the rest without it would show fewer markers than /skymap.svg
     would for the same instant.
@@ -128,19 +126,21 @@ def covers(blob, desigs):
     return set(desigs) <= set(blob.get("built_for") or ())
 
 
-def frames(blob, rows, site=None, localt=None, localdt=None):
+def frames(blob, rows, site=None, localt=None, localdt=None,
+           target_href=None):
     """One finished SVG fragment per grid instant, for this request's rows.
 
     The instant half of each marker comes from the payload, the queue-row
     half from `rows`, and the two are joined here. `rows` must be the same
     list, in the same order, that the live route would hand to
-    target_marks(): the marker's number is its position in it.
+    target_marks(): the marker's number is its position in it. Where a
+    marker links is per request too, for the same reason as its number --
+    see skymap.dynamic_svg().
     """
     common = {}
     for i, r in enumerate(rows, start=1):
         common[r["desig"]] = {
             "desig": r["desig"], "index": i,
-            "observed": bool(r.get("observed")),
             "vmag": r.get("vmag"), "score": r.get("score"),
         }
     out = []
@@ -152,5 +152,6 @@ def frames(blob, rows, site=None, localt=None, localdt=None):
         marks = [dict(common[r["desig"]], **at[r["desig"]])
                  for r in rows if r["desig"] in at]
         out.append(skymap.dynamic_svg(marks, blob["moon"][k], site=site,
-                                      localt=localt, localdt=localdt))
+                                      localt=localt, localdt=localdt,
+                                      target_href=target_href))
     return out

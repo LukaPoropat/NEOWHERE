@@ -11,7 +11,7 @@
 set -uo pipefail
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PORT="${WHICHNEO_PORT:-12600}"
+PORT="${NEOWHERE_PORT:-12600}"
 LOCK="$APP_DIR/data/keepalive.lock"
 LOG="$APP_DIR/data/keepalive.log"
 
@@ -35,7 +35,7 @@ pkill -u "$(id -u)" -f "$APP_DIR/run.sh" 2>/dev/null
 sleep 2
 
 cd "$APP_DIR" || exit 1
-WHICHNEO_PORT="$PORT" WHICHNEO_HOST="${WHICHNEO_HOST:-0.0.0.0}" \
+NEOWHERE_PORT="$PORT" NEOWHERE_HOST="${NEOWHERE_HOST:-0.0.0.0}" \
   nohup ./run.sh >> "$APP_DIR/data/server.log" 2>&1 &
 
 sleep 10

@@ -14,13 +14,12 @@ import config
 
 
 def _site(site):
-    """The site to work on. None means the deployment's default.
+    """The site to work on. None means config.SITE, L01.
 
-    The weights are per site: a 0.4-m telescope weighs magnitude differently
-    from a 1-m, and the magnitude component is normalised against the site's
-    own limiting magnitude.
+    The weights are the site's: the magnitude component is normalised
+    against its own limiting magnitude.
     """
-    return config.DEFAULT_SITE if site is None else site
+    return config.SITE if site is None else site
 
 
 def _clip01(x):

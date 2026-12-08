@@ -135,12 +135,10 @@ def render_plan(targets):
     return HEADER + "\n\n\n\n" + body + "\n"
 
 
-def write_plan(targets, night_label, directory=None, site=None):
-    """Write <the site's plan_dir>/<night>.txt and return the path.
+def write_plan(targets, night_label, directory=None):
+    """Write plans/<night>.txt (config.PLAN_DIR) and return the path.
 
-    Each site says where its own plans go, so an observatory that has driven
-    a telescope from `plans/` for years keeps that path while a new one gets
-    its own directory -- and no code here knows which is which.
+    `plans/` is the directory the observatory's own planner already reads.
 
     Refuses to replace a plan that has content with an empty one. Once a
     night ends nothing is observable any more, but the night label does not
@@ -149,8 +147,7 @@ def write_plan(targets, night_label, directory=None, site=None):
     is exactly what happened to the first two nights.
     """
     if directory is None:
-        s = config.DEFAULT_SITE if site is None else site
-        directory = os.path.join(config.BASE_DIR, s.plan_dir)
+        directory = config.PLAN_DIR
     os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, f"{night_label}.txt")
 

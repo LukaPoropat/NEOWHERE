@@ -1,4 +1,4 @@
-# Running WhichNEO at Tičan — for Luka
+# Running NEOWHERE at Tičan — for Luka
 
 This is the recommended home: the observers are there, so the board is reached
 over the observatory LAN with no firewall, no VPN and no dependency on
@@ -20,8 +20,8 @@ the local network.
 ## Install (Windows)
 
 ```bat
-git clone https://github.com/devanshi-s04/whichNEO.git
-cd whichNEO
+git clone https://github.com/LukaPoropat/NEOWHERE.git
+cd NEOWHERE
 pip install -r requirements.txt
 python selftest.py
 ```
@@ -34,7 +34,7 @@ all the parsers are working on that machine.
 Two processes. Easiest is two shortcuts, or one `.bat`:
 
 ```bat
-start "whichneo-updater" python update_neocp.py --loop
+start "neowhere-updater" python update_neocp.py --loop
 python -m waitress --host=0.0.0.0 --port=8080 app:app
 ```
 
@@ -50,8 +50,8 @@ Windows Task Scheduler, "At startup", two tasks:
 
 | Task | Program | Arguments |
 |---|---|---|
-| whichneo-update | `python` | `update_neocp.py --loop` |
-| whichneo-web | `python` | `-m waitress --host=0.0.0.0 --port=8080 app:app` |
+| neowhere-update | `python` | `update_neocp.py --loop` |
+| neowhere-web | `python` | `-m waitress --host=0.0.0.0 --port=8080 app:app` |
 
 Set both to "Run whether user is logged on or not" and "Restart if the task
 fails". `nssm` is a tidier alternative if it is already used there.
@@ -93,10 +93,12 @@ the same format the current planner uses, so they can be compared directly.
 
 ## What it does to the machine
 
-- One HTTP request to MPC every 5 minutes for the object list, plus a few
-  per-object requests only when new observations change an orbit.
+- One HTTP request to MPC every 10 minutes for the object list, plus a few
+  per-object requests only when new observations change an orbit. Requests
+  go one at a time, at least a second apart, and any sign of trouble at MPC
+  stops them for half an hour or more.
 - A warm update cycle takes about 2 seconds; a cold start about 110.
-- Nothing is written outside the `whichNEO` folder.
+- Nothing is written outside the `NEOWHERE` folder.
 - It never submits anything to MPC and never controls the telescope.
 
 ## Firewall

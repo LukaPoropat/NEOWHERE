@@ -1,0 +1,19 @@
+[Unit]
+Description=NEOWHERE NEOCP update cycle (L01 Tican)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Replace @APP_DIR@ with the absolute path of the NEOWHERE checkout.
+WorkingDirectory=@APP_DIR@
+ExecStart=/usr/bin/env python3 update_neocp.py
+# A warm cycle takes seconds, but requests to MPC go one at a time, a
+# second apart, so a cold start takes about five minutes; past
+# MPC_FETCH_BUDGET_S (300 s) a cycle leaves the remaining objects to the
+# next one. Kill a stuck one well before the next timer fire (10 min); each
+# object fetched is kept as it arrives, so even a killed cycle is not
+# repeated from scratch. Exit 75 means MPC trouble or a running backoff:
+# handled, not a failure of the unit's own.
+TimeoutStartSec=540
+SuccessExitStatus=75

@@ -1,9 +1,9 @@
 [Unit]
-Description=Run the WhichNEO NEOCP update every 5 minutes
+Description=Run the NEOWHERE NEOCP update every 10 minutes
 
 [Timer]
 OnBootSec=1min
-OnUnitActiveSec=5min
+OnUnitActiveSec=10min
 AccuracySec=10s
 Persistent=true
 

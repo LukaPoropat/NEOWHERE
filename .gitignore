@@ -12,3 +12,8 @@ venv/
 
 # Generated nightly plan files
 plans/
+
+# Static exports (export_static.py --out _site, and local test copies).
+# Anchored to the top level and to folders: unanchored, `_site*` also matched
+# templates/_site_header.html.
+/_site*/

@@ -1,0 +1,16 @@
+{# The personal site's header, so the NEOWHERE tab of its nav opens what looks
+   like one more page of it. Markup as on the site's own pages (index.html,
+   observations.html); the links go back to the site through config.HOME_URL,
+   which the static copy sets to "../".
+
+   NEOWHERE itself points at this board, not at HOME_URL + "NEOWHERE/": on
+   the live deployment that would leave the board for the published copy. #}
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="ds-header">
+  <div class="container">
+    <nav class="ds-logo" aria-label="Main">
+      {% for label, href in site_nav %}<a href="{{ href }}">{{ label }}</a>
+      {% endfor %}<a href="{{ url_for('index') }}" aria-current="page" title="NEOWHERE: the NEOCP follow-up planner">NEOWHERE</a>
+    </nav>
+  </div>
+</header>

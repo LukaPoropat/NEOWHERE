@@ -11,7 +11,7 @@ import re
 import sqlite3
 from datetime import datetime
 
-from neocp_history import DB_PATH, ensure_db
+from neocp_history import ensure_db
 
 
 def connect():

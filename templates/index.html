@@ -3,21 +3,25 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WhichNEO &mdash; {{ site.obscode }} {{ site.name }}</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<title>NEOWHERE &mdash; {{ site.obscode }} {{ site.name }}</title>
+{% include "_head.html" %}
 </head>
 <body>
-<div class="wrap">
+{% include "_site_header.html" %}
+<div class="wrap" id="main">
 
-{% set page_heading %}Which<b>NEO</b>{% endset %}
+{% set page_heading %}NEO<b>WHERE</b>{% endset %}
 {% set page_subtitle %}{{ site.obscode }} &middot; {{ site.name }} &middot;
-      {{ site.coords_text }}{% if site_telescope %} &middot; {{ site_telescope }}{% endif %}{% endset %}
+      {{ site.coords_text }} &middot; {{ site.telescope }}{% endset %}
 {% set header_extra %}
   {# The plan file, and the control that keeps a copy of it current on this
      computer. They sit together because they are the same thing seen two
      ways -- read it here, or have it written to disk beside the telescope.
      The sync control moved here with the plan link itself: it used to sit
-     beside the plan chip in the toolbar below, which is no longer there. #}
+     beside the plan chip in the toolbar below, which is no longer there.
+     A static export with no plan file to publish leaves all of it out
+     (show_plan); served, it is always here. #}
+  {% if show_plan %}
   <a class="plan-btn" href="{{ url_for('plan_text') }}" target="_blank" rel="noopener">Plan file</a>
   <button type="button" id="planSyncBtn" class="chip"
           title="Keep a local .txt file on this computer in sync with the plan file, updated on every refresh">sync to file</button>
@@ -26,6 +30,7 @@
      above can manage varies; how to get a file on disk does not. #}
   <button type="button" id="planSyncHelp" class="chip helpchip"
           title="How to keep a copy of the plan on disk">?</button>
+  {% endif %}
   <div class="live">
     <div class="stat"><div class="k">Night</div>
       <div class="v">{{ status.night }}</div></div>
@@ -39,32 +44,19 @@
     <div class="stat"><div class="k">Cross-check</div>
       <div class="v bad">{{ status.mismatches }}</div></div>
     {% endif %}
-    {# Who is marking targets. Anyone may read the board; changing it needs an
-       account, so this is the one control that has to be visible from every
-       page an observer works from. #}
-    <div class="stat who">
-      <div class="k">Observer</div>
-      <div class="v">
-        {% if current_user %}
-          {{ current_user.username }}
-          <form method="post" action="{{ url_for('logout') }}" class="inline">
-            <button class="ghost">sign out</button>
-          </form>
-        {% else %}
-          <a class="ghost btn" href="{{ url_for('login') }}">sign in</a>
-        {% endif %}
-      </div>
-    </div>
   </div>
   {# Collapsed until asked for. This is the answer that does not depend on a
      browser at all, so it must not depend on the button having failed first. #}
+  {% if show_plan %}
   <div id="planSyncRecipe" class="syncrecipe" hidden>
     <p><b>Keeping a copy of the plan on disk.</b> The surest way does not
       involve this page. The plan is served as plain text at
       <code class="planUrl"></code>, so one scheduled line on the
       control-room machine keeps a file there current in any browser, on any
       origin &mdash; and it keeps working while the browser is closed, the
-      screen is locked, or the laptop has gone to sleep.</p>
+      screen is locked, or the laptop has gone to sleep.{% if static_export %}
+      This copy of the board is republished every ten minutes through the
+      night, so a minute is as often as it is worth asking.{% endif %}</p>
     <p class="rk">Linux / macOS &mdash; <code>crontab -e</code>, every minute</p>
     <pre><code>* * * * * curl -fsS <span class="planUrl"></span> -o ~/plan.tmp &amp;&amp; mv ~/plan.tmp ~/plan.txt</code></pre>
     <p class="rk">Windows &mdash; PowerShell, leave it running</p>
@@ -75,8 +67,27 @@
       in a Chromium browser <em>and</em> only on a secure origin &mdash; https,
       or localhost. Hover the button to see which of those is missing here.</p>
   </div>
+  {% endif %}
 {% endset %}
 {% include "_header.html" %}
+
+{% if static_export %}
+{# The published copy is files on GitHub Pages, rebuilt by a scheduled job
+   only around the night (nightwindow.py). Say so where the time it was built
+   is shown -- with when updates stop and start again, since the night's last
+   snapshot stays up all day -- and say what it leaves out, so nobody takes a
+   snapshot for the live board or hunts for a control. #}
+<p class="note static-note">A published snapshot of the board, rebuilt from
+  MPC's NEOCP every {{ updates.every_min }} minutes from {{ updates.lead_h }}&nbsp;h before
+  nightfall (the Sun {{ '%g'|format(-updates.sun_alt) }}&deg; below the horizon)
+  until dawn; <b>Last update</b> above is when this one was made, and the page
+  picks up the next one by itself.
+  {% if updates.until %}These updates run until <b>{{ updates.until }}</b>,
+  and the next start at <b>{{ updates.next }}</b>.{% else %}The next updates
+  start at <b>{{ updates.next }}</b>.{% endif %}
+  Sorting, range filters, replaying past nights and the NEOCP history are
+  left out of this copy.</p>
+{% endif %}
 
 {% if sky %}
 <section class="sky">
@@ -97,8 +108,6 @@
           <td class="n live-now">{{ sky.up }}</td></tr>
       <tr><td><span class="sw tick"></span></td><td>Still to rise</td>
           <td class="n live-now">{{ sky.pending }}</td></tr>
-      <tr><td><span class="sw done"></span></td><td>Observed</td>
-          <td class="n">&mdash;</td></tr>
       <tr><td><span class="sw poll"></span></td><td>In poor sky now</td>
           <td class="n live-now">{{ sky.flagged }}</td></tr>
 
@@ -162,7 +171,10 @@
       inside it. Nothing can override it.
     </p>
     {% if replay_default %}
-    <div class="replay">
+    {# A static export cannot render a frame on request, so there the replay
+       starts hidden and is shown only once the precomputed night arrives --
+       see loadSkyFrames(). #}
+    <div class="replay" id="replay"{{ ' hidden' if static_export }}>
       <div class="replay-row">
         <span class="replay-label">Replay</span>
         {# Hidden until /skyframes.json says tonight is precomputed. Without
@@ -218,8 +230,7 @@
     <div class="lane{{ ' lane-extra' if l.extra }}" {{ 'hidden' if l.extra }}>
       <div class="who">{{ l.desig }}</div>
       <div class="track">
-        <div class="bar{{ ' done' if l.observed }}" style="left:{{ l.left }}%;width:{{ l.width }}%"
-             {%- if l.observed %} title="already observed"{% endif %}></div>
+        <div class="bar" style="left:{{ l.left }}%;width:{{ l.width }}%"></div>
         {% if l.peak is not none %}
           <div class="peak" style="left:{{ l.peak }}%" title="best altitude {{ '%.0f'|format(l.alt) }}&deg;"></div>
         {% endif %}
@@ -260,6 +271,11 @@
 {% endif %}
 
 {% macro sort_th(key, label, cls='', title='') %}
+{% if static_export %}
+{# A file cannot be re-sorted on request, so a static export's headers are
+   labels, not links to an order it cannot serve. #}
+<th class="{{ cls }}"{% if title %} title="{{ title }}"{% endif %}>{{ label }}</th>
+{% else %}
 {% set active_cols = ranking.parse_mode_columns(mode) %}
 {% set is_on = key in active_cols %}
 {% set is_asc = active_cols.get(key, True) %}
@@ -267,16 +283,17 @@
   <a href="{{ url_for('index', sort=ranking.mode_after_click(mode, key)) }}" class="sortth" data-col="{{ key }}">{{ label
   }}<span class="arrow" {{ 'hidden' if not is_on }}>{{ ('&#9650;' if is_asc else '&#9660;')|safe }}</span></a>
 </th>
+{% endif %}
 {% endmacro %}
 
 <div class="bar-row">
+  {% if not static_export %}
   <div class="seg">
     <a href="{{ url_for('index', sort='chronological') }}" data-sort="chronological"
        class="{{ 'on' if mode == 'chronological' }}">Sequence</a>
     <a href="{{ url_for('index', sort='score') }}" data-sort="score"
        class="{{ 'on' if mode == 'score' }}">By value</a>
   </div>
-  <a class="chip {{ 'on' if show_hidden }}" href="{{ url_for('index', sort=mode, hidden=(0 if show_hidden else 1)) }}">hidden</a>
   <details class="filters-dd" id="rangeDd">
     <summary id="rangeSummary">Range filters{% if range_filters %} ({{ range_filters|length }}){% endif %}</summary>
     <div class="filters-panel">
@@ -303,6 +320,7 @@
       {% endfor %}
     </div>
   </details>
+  {% endif %}
   <span class="rules">
     score&nbsp;&ge;&nbsp;{{ site.min_score }} &middot; V&nbsp;&le;&nbsp;{{ site.max_mag }} &middot;
     motion&nbsp;&ge;&nbsp;{{ site.min_motion }}&Prime;/min &middot; moon&nbsp;&ge;&nbsp;{{ site.moon_sep_min }}&deg; &middot;
@@ -322,7 +340,7 @@
          follow-up comes in -- measured over two nights, every object seen on
          both scored identically. Without saying so, a frozen number next to a
          moving one reads as a bug. See ds42.md. #}
-      {{ sort_th('ds42', 'ds42', title="Probability this is an NEO, from ds42. Scored from the DISCOVERY TRACKLET only, so unlike the digest2 score it does not change as follow-up observations arrive. A dash means ds42 could not compute a posterior; hover it for why.") }}
+      {% if show_ds42 %}{{ sort_th('ds42', 'ds42', title="Probability this is an NEO, from ds42. Scored from the DISCOVERY TRACKLET only, so unlike the digest2 score it does not change as follow-up observations arrive. A dash means ds42 could not compute a posterior; hover it for why.") }}{% endif %}
       {{ sort_th('mag', 'V') }}
       {{ sort_th('exposure_min', 'Shoot', title="Frames x seconds, from the observatory's speed table at each target's best altitude") }}
       {{ sort_th('motion', '&Prime;/min'|safe) }}
@@ -358,7 +376,7 @@
       it &mdash; and an impactor found in the north has to appear on this
       board. Each sector says <em>why</em> above, which is what tells you
       whether a limit is safe to relax; mark one <em>hard</em>
-      (<a href="{{ url_for('settings') }}">settings</a>) only once it is
+      (<code>horizon_mask</code> in <code>config.py</code>) only once it is
       confirmed as a physical obstruction. The observatory's own planner has
       no azimuth mask at all, only a flat altitude floor.
       <br><br>
@@ -420,6 +438,21 @@
 <script>
 const POLL = {{ poll_interval }} * 1000;
 const TZ = {{ tzname|tojson }};
+// Every URL this script fetches, handed over by the app (board_urls() in
+// app.py) rather than written here, so the board works at / and under a
+// prefix such as /NEOWHERE/ alike. In a static export they are files, not
+// routes -- see endpoint().
+const URLS = {{ urls|tojson }};
+const STATIC = {{ 'true' if static_export else 'false' }};
+
+// The URL to fetch one of URLS from, with this query string. A file answers
+// every query string the same way, so a static export sends none of the
+// view's own and a timestamp instead: GitHub Pages lets a browser keep a
+// file for ten minutes, and the next deploy should not wait that out.
+function endpoint(name, qs) {
+  if (STATIC) return URLS[name] + '?t=' + Date.now();
+  return qs === undefined ? URLS[name] : URLS[name] + '?' + qs;
+}
 const params = new URLSearchParams(window.location.search);
 // `ts` and `night` belong to the replay controls, which set them per request.
 // Carrying them out of the page URL into the 20-second poll is how a shared
@@ -475,7 +508,7 @@ const planSyncRecipe = document.getElementById('planSyncRecipe');
 
 function idbTxn(mode) {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open('whichneo-plan-sync', 1);
+    const req = indexedDB.open('neowhere-plan-sync', 1);
     req.onupgradeneeded = () => req.result.createObjectStore('handles');
     req.onsuccess = () => resolve(req.result.transaction('handles', mode).objectStore('handles'));
     req.onerror = () => reject(req.error);
@@ -515,7 +548,7 @@ function setSyncStatus(text, isError) {
 }
 
 async function fetchPlan() {
-  const r = await fetch('/plan');
+  const r = await fetch(endpoint('plan'));
   return r.ok ? r.text() : null;
 }
 
@@ -565,7 +598,7 @@ async function syncPlanNow() {
 async function connectPlanFile() {
   try {
     const handle = await window.showSaveFilePicker({
-      suggestedName: 'whichneo-plan.txt',
+      suggestedName: 'neowhere-plan.txt',
       types: [{ description: 'Text file', accept: { 'text/plain': ['.txt'] } }],
     });
     planHandle = handle;
@@ -592,7 +625,7 @@ async function resumePlanSync() {
 // One file per click, and only on a click. Deliberately not on a timer, and
 // all three reasons would have to stop being true before a timer became an
 // improvement: the file lands in Downloads, which is not the path beside the
-// telescope that the control room reads; each save is a new "whichneo-plan
+// telescope that the control room reads; each save is a new "neowhere-plan
 // (14).txt" rather than an update to one file, which is the exact thing the
 // File System Access API was reached for to avoid; and browsers gate
 // repeated unattended downloads behind a permission prompt that, left
@@ -600,9 +633,12 @@ async function resumePlanSync() {
 // floor. The recipe panel holds the answer that actually stays current.
 function planDownload() {
   // Content-Disposition comes from the server, so the file arrives named
-  // whichneo-<night>.txt without the page having to build a blob.
+  // neowhere-<night>.txt without the page having to build a blob. A file
+  // host sends no such header, so a static export links the dated copy it
+  // wrote under that same name, and asks for a download by name instead.
   const a = document.createElement('a');
-  a.href = '/plan?download=1';
+  a.href = URLS.plan_download;
+  if (STATIC) a.download = URLS.plan_download.split('/').pop();
   a.rel = 'noopener';
   document.body.appendChild(a);
   a.click();
@@ -616,7 +652,7 @@ function planDownload() {
 
 function fillPlanRecipe() {
   if (!planSyncRecipe) return;
-  const url = location.origin + '/plan';
+  const url = new URL(URLS.plan, location.href).href;
   // textContent, not innerHTML: this is the one place a URL taken from the
   // address bar reaches the DOM, and it has no business arriving as markup.
   planSyncRecipe.querySelectorAll('.planUrl').forEach(el => { el.textContent = url; });
@@ -950,11 +986,14 @@ function updateSkySide(ts) {
 }
 
 async function loadSky(ts) {
+  // A static export has the live map as a file and nothing else: any other
+  // instant, or a past night, needs a server to draw it.
+  if (STATIC && (ts !== null || replayNight)) return;
   const seq = ++skySeq;
   const qs = new URLSearchParams(params);
   if (replayNight) qs.set('night', replayNight);
   if (ts !== null) qs.set('ts', ts);
-  const resp = await fetch('/skymap.svg?' + qs.toString());
+  const resp = await fetch(endpoint('skymap', qs.toString()));
   // An error body is a sentence, not an SVG. /skymap.svg?night=bogus answers
   // 404 with "No archive for night bogus", and writing that into the plot
   // replaces the sky map with that line of text.
@@ -1127,13 +1166,14 @@ if (replayPlayBtn) {
 // the last cycle -- all of them keep the server-rendered path.
 async function loadSkyFrames(key) {
   try {
-    const resp = await fetch('/skyframes.json?' + params.toString());
+    const resp = await fetch(endpoint('skyframes', params.toString()));
     if (!resp.ok) return;
     const data = await resp.json();
     if (!data.available || !data.frames || data.frames.length < 2) {
       skyFrames = null;
       skyFramesKey = key;
       if (replayPlayBtn) replayPlayBtn.hidden = true;
+      showReplay();
       return;
     }
     skyFrames = data;
@@ -1154,9 +1194,29 @@ async function loadSkyFrames(key) {
       skyGridBounds(replayTs === null);
     }
     showPlayButton();
+    showReplay();
   } catch (e) {
     skyFrames = null;               // keep the fallback, say nothing
     if (replayPlayBtn) replayPlayBtn.hidden = true;
+    showReplay();
+  }
+}
+
+// Served, the replay always works: an instant that is not precomputed is
+// drawn on request. A static export can only show what was precomputed, so
+// there the whole control comes and goes with tonight's frames -- and if
+// they go while the map is scrubbed, the map goes back to live rather than
+// staying on a past instant with no control left to leave it.
+const replayBox = document.getElementById('replay');
+function showReplay() {
+  if (!STATIC || !replayBox) return;
+  replayBox.hidden = skyFrames === null;
+  if (skyFrames === null && replayTs !== null) {
+    skyPlayStop();
+    replayTs = null;
+    if (replayTimeEl) replayTimeEl.textContent = 'live';
+    updateSkySide(null);
+    loadSky(null);
   }
 }
 
@@ -1348,15 +1408,17 @@ function applyRows(html) {
 async function refresh() {
   try {
     const [rows, sky, st] = await Promise.all([
-      fetch('/rows?' + params.toString()).then(r => r.text()),
-      // Same rule as loadSky(): an error body is prose, and prose in the plot
-      // is the sky map gone. null here means "leave the last good render".
-      skyIsLive() ? fetch('/skymap.svg?' + params.toString())
+      // Same rule for both as in loadSky(): an error body is prose (or, from
+      // a file host, its 404 page), and prose in the table or the plot is
+      // the board gone. null here means "leave the last good render".
+      fetch(endpoint('rows', params.toString()))
+        .then(r => r.ok ? r.text() : null),
+      skyIsLive() ? fetch(endpoint('skymap', params.toString()))
         .then(r => r.ok ? r.text() : null) : null,
-      fetch('/status').then(r => r.json())
+      fetch(endpoint('status')).then(r => r.json())
     ]);
     let touched = false;
-    if (rows !== lastRows) {
+    if (rows !== null && rows !== lastRows) {
       applyRows(rows);
       lastRows = rows;
       touched = true;
@@ -1375,9 +1437,7 @@ async function refresh() {
 
     // Refetch the night when, and only when, something it depends on has
     // moved: a new update cycle (fresh tracks, a changed queue) or a change
-    // of sort or range filter, both of which live in `params`. Marking a
-    // target observed is a form POST and reloads the page, so it needs no
-    // case of its own.
+    // of sort or range filter, both of which live in `params`.
     const key = params.toString() + '|' + st.last_update_local;
     if (replaySlider && key !== skyFramesKey) await loadSkyFrames(key);
   } catch (e) { /* keep the last good render */ }

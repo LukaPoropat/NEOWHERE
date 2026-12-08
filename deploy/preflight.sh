@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Run this ON epyc (or any candidate host) before installing anything.
-# It answers, in one go, whether the machine can actually host WhichNEO.
+# It answers, in one go, whether the machine can actually host NEOWHERE.
 # Read-only: checks things, changes nothing.
 
-echo "WhichNEO preflight — $(hostname)"
+echo "NEOWHERE preflight — $(hostname)"
 echo "================================================"
 
 ok()   { printf '  \033[32mOK\033[0m    %s\n' "$1"; }
@@ -61,9 +61,9 @@ command -v quota >/dev/null && quota -s 2>/dev/null | tail -2
 
 echo
 echo "Port"
-PORT=${WHICHNEO_PORT:-8080}
+PORT=${NEOWHERE_PORT:-8080}
 if command -v ss >/dev/null && ss -ltn 2>/dev/null | grep -q ":$PORT "; then
-  bad "port $PORT already in use — pick another with WHICHNEO_PORT"
+  bad "port $PORT already in use — pick another with NEOWHERE_PORT"
 else
   ok "port $PORT looks free"
 fi

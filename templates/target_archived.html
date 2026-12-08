@@ -3,11 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{ obj.desig }} &mdash; WhichNEO</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<title>{{ obj.desig }} &mdash; NEOWHERE</title>
+{% include "_head.html" %}
 </head>
 <body>
-<div class="wrap">
+{% include "_site_header.html" %}
+<div class="wrap" id="main">
 
 {% set page_heading %}{{ obj.desig }}{% endset %}
 {% set page_subtitle %}{{ site.obscode }} &middot; {{ site.name }}{% endset %}

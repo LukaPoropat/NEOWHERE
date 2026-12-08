@@ -24,7 +24,8 @@
   <td>{{ '%.3f'|format(o.arc_days) if o.arc_days is not none else '&mdash;'|safe }}</td>
   <td>{{ '%.2f'|format(o.not_seen_days) if o.not_seen_days is not none else '&mdash;'|safe }}</td>
 </tr>
-<tr class="histrow" hidden data-desig="{{ o.desig }}">
+<tr class="histrow" hidden data-desig="{{ o.desig }}"
+    data-charts="{{ url_for('history_charts_fragment', desig=o.desig) }}">
   <td colspan="10"></td>
 </tr>
 {% else %}

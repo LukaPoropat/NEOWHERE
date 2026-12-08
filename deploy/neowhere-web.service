@@ -1,10 +1,11 @@
 [Unit]
-Description=WhichNEO observer website (L01 Tican)
+Description=NEOWHERE observer website (L01 Tican)
 After=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/home/devanshi-s04/visnjan_whichneo
+# Replace @APP_DIR@ with the absolute path of the NEOWHERE checkout.
+WorkingDirectory=@APP_DIR@
 # Flask's dev server is single-threaded; use a real WSGI server in production:
 #   pip install waitress && ExecStart=python3 -m waitress --port=5000 app:app
 ExecStart=/usr/bin/env python3 app.py

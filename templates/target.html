@@ -3,11 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{ row.desig }} &mdash; WhichNEO</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<title>{{ row.desig }} &mdash; NEOWHERE</title>
+{% include "_head.html" %}
 </head>
 <body>
-<div class="wrap">
+{% include "_site_header.html" %}
+<div class="wrap" id="main">
 
 {% set page_heading %}{{ row.desig }}{% endset %}
 {% set page_subtitle %}{{ site.obscode }} &middot; {{ site.name }}{% endset %}
@@ -205,7 +206,8 @@
 </p>
 {% endif %}
 
-{% include "_history_section.html" %}
+{# The published board keeps no history: each run starts from nothing. #}
+{% if not static_export %}{% include "_history_section.html" %}{% endif %}
 
 <h2 class="sect">Sky-plane uncertainty</h2>
 {% if unc_svg %}
@@ -235,7 +237,7 @@
 </div>
 <p class="note">
   Drawn from MPC's own variant-orbit offsets, at the same epoch as
-  <a href="{{ row.map_url }}" rel="noopener">their plot</a>. Each orbit is one
+  {% if row.map_url %}<a href="{{ row.map_url }}" rel="noopener">their plot</a>{% else %}their plot{% endif %}. Each orbit is one
   solution consistent with the observations so far; the ring marks the nominal
   position, and the field box appears only when it is comparable in size to the
   cloud.

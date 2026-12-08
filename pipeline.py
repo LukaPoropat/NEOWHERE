@@ -10,8 +10,8 @@ maximum-altitude row is then the best *observable* moment, not the object's
 astronomical peak (which is often in daylight). The legacy planner does the
 same thing; getting it backwards would schedule targets for noon.
 
-Everything here is relative to one observatory, so every entry point takes a
-`site`; passing none means the deployment's default.
+Everything here is relative to the observatory, so every entry point takes a
+`site`; passing none means config.SITE, L01.
 """
 
 import time
@@ -22,8 +22,8 @@ import observability
 
 
 def _site(site):
-    """The site to work on. None means the deployment's default."""
-    return config.DEFAULT_SITE if site is None else site
+    """The site to work on. None means config.SITE, L01."""
+    return config.SITE if site is None else site
 
 
 def night_bounds(now=None, site=None):

@@ -1,12 +1,11 @@
 """Fetch and parse the MPC NEO Confirmation Page tabular feed."""
 
+import hashlib
+import json
 import re
-import requests
 
 import config
-
-_UA = {"User-Agent": "visnjan_whichneo/0.2 "
-                     "(Visnjan Observatory L01 follow-up planning)"}
+import mpchttp
 
 # Columns in neocp.txt, in order:
 #   desig  score  Y M D.d  RA(hours)  Dec(deg)  V  <"Added|Updated <date> UT">
@@ -64,11 +63,34 @@ def parse_neocp(text):
     return rows
 
 
+# What only new astrometry, or an object arriving or leaving, can change.
+_FINGERPRINT_FIELDS = ("desig", "score", "disc_year", "disc_month",
+                       "disc_day", "update_note", "nobs", "arc_days", "hmag")
+
+
+def list_fingerprint(rows):
+    """A parsed NEOCP list as far as anything NEOWHERE asks MPC depends on.
+
+    Each object's designation, score, discovery date, note, observation
+    count, arc and H -- not the file's bytes. MPC regenerates neocp.txt every
+    few minutes with each object's position and magnitude predicted for the
+    moment of writing and its days-unseen counted to it, so no two copies
+    ten minutes apart are alike even when nothing about any object has
+    changed: measured on 8 December 2026, not one of 69 lines was
+    byte-identical across ten minutes, and every difference was in those
+    four columns. Everything the updater asks MPC because of the list --
+    neocp_info's orbits, an object's ephemeris and astrometry -- follows
+    from the fields kept here. The board itself is still built from the
+    whole, freshly parsed list every cycle.
+    """
+    items = sorted([r[k] for k in _FINGERPRINT_FIELDS] for r in rows)
+    return hashlib.sha256(json.dumps(items).encode("utf-8")).hexdigest()
+
+
 def fetch_neocp(url=None, timeout=None):
     """Download the live NEOCP list. Raises on HTTP or network failure."""
     url = url or config.NEOCP_URL
-    timeout = timeout or config.NEOCP_TIMEOUT_S
-    r = requests.get(url, timeout=timeout, headers=_UA)
+    r = mpchttp.get(url, timeout=timeout or config.NEOCP_TIMEOUT_S)
     r.raise_for_status()
     return r.text
 
@@ -115,16 +137,15 @@ def parse_neocp_info(text):
 
 def fetch_neocp_info(timeout=None):
     """Orbital parameters for everything currently on NEOCP. One request."""
-    r = requests.get(config.NEOCP_INFO_URL,
-                     timeout=timeout or config.NEOCP_TIMEOUT_S,
-                     headers=_UA)
+    r = mpchttp.get(config.NEOCP_INFO_URL,
+                    timeout=timeout or config.NEOCP_TIMEOUT_S)
     r.raise_for_status()
     return r.text
 
 
 def ephemeris_url(desig, site=None):
     """MPC ephemeris CGI URL for one NEOCP object, generated for a site."""
-    obscode = (config.DEFAULT_SITE if site is None else site).obscode
+    obscode = (config.SITE if site is None else site).obscode
     return (
         "https://cgi.minorplanetcenter.net/cgi-bin/confirmeph2.cgi"
         f"?Obj={desig}&obscode={obscode}"
@@ -133,11 +154,9 @@ def ephemeris_url(desig, site=None):
 
 def fetch_ephemeris(desig, timeout=30, site=None):
     """On-demand per-object ephemeris. Only called when an observer opens a
-    target, so the 5-minute update loop stays a single HTTP request."""
+    target, so the update loop stays a single HTTP request."""
     url = ephemeris_url(desig, site)
-    if not url.startswith(config.ALLOWED_HOSTS):
-        raise ValueError(f"refusing to fetch disallowed URL: {url}")
-    r = requests.get(url, timeout=timeout, headers=_UA)
+    r = mpchttp.get(url, timeout=timeout)
     r.raise_for_status()
     return r.text
 
@@ -209,7 +228,7 @@ def parse_neocp_classes(html):
 
 def fetch_neocp_classes(timeout=None):
     """The variant-orbit table for everything on NEOCP. One request."""
-    r = requests.get(config.NEOCP_CLASSES_URL,
-                     timeout=timeout or config.NEOCP_TIMEOUT_S, headers=_UA)
+    r = mpchttp.get(config.NEOCP_CLASSES_URL,
+                    timeout=timeout or config.NEOCP_TIMEOUT_S)
     r.raise_for_status()
     return r.text

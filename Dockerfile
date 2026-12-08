@@ -14,7 +14,7 @@ COPY . .
 # Persist the database, the ephemeris cache and the nightly plan files.
 VOLUME ["/app/data", "/app/plans"]
 
-ENV WHICHNEO_HOST=0.0.0.0 WHICHNEO_PORT=8080
+ENV NEOWHERE_HOST=0.0.0.0 NEOWHERE_PORT=8080
 EXPOSE 8080
 
 HEALTHCHECK --interval=60s --timeout=10s --start-period=120s \

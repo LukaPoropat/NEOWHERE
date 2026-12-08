@@ -1,4 +1,4 @@
-# Running WhichNEO on epyc (UW Astronomy)
+# Running NEOWHERE on epyc (UW Astronomy)
 
 Good for development and for showing the board to people at UW. Whether
 observers in Croatia can reach it depends on a firewall rule that has to be
@@ -7,8 +7,8 @@ requested — see the bottom of this file.
 ## 1. Preflight — check the host can do this at all
 
 ```bash
-git clone https://github.com/devanshi-s04/whichNEO.git ~/whichNEO
-cd ~/whichNEO
+git clone https://github.com/LukaPoropat/NEOWHERE.git ~/NEOWHERE
+cd ~/NEOWHERE
 bash deploy/preflight.sh
 ```
 
@@ -35,7 +35,7 @@ paths. No root at any point.
 It also enables lingering, which matters: without it every service stops the
 moment you log out.
 
-Use a different port with `WHICHNEO_PORT=9000 ./deploy/epyc_setup.sh`.
+Use a different port with `NEOWHERE_PORT=9000 ./deploy/epyc_setup.sh`.
 
 ## 2b. If there is no systemd — keep it alive with cron
 
@@ -49,32 +49,18 @@ supervises its own two children, but nothing supervises `run.sh` — without
 this, a hard crash or a container restart leaves the board down until a human
 notices. Log: `data/keepalive.log`.
 
-## 2c. Accounts
+## 2c. Nothing to sign in to
 
-Reads are open by design: observers should not fumble a password on a dome
-screen to see tonight's targets. **Writes — mark observed, hide — require an
-account**, on a LAN and on a public port alike. There is no configuration that
-turns that off, because the board now answers at
-`https://whichneo.juriclab.org/`.
+The board is read-only. Every page only reads; no route accepts a write, no
+visitor state is stored and no cookie is set, so there is no signing key to
+generate or back up and no mail relay to configure. L01's limits live in
+`config.SITE` in `config.py`: change them there and restart.
 
-Sign-up is self-service at `/register`. Nothing else is needed to deploy: the
-`users` table is created on first run alongside the rest of the schema, and
-the session-signing key writes itself to `data/secret_key` (mode 0600) the
-first time the site starts.
-
-Two things that are worth getting right:
-
-```bash
-# Turn on the Secure flag once every route in is https. Do NOT set it while
-# the dome still reaches the board over http://epyc:12600 -- a Secure cookie
-# is never sent over http, so nobody can log in and there is no error saying
-# why.
-export WHICHNEO_HTTPS=1
-
-# Back this up with the database. Losing it does not lose any account, but it
-# signs out every observer at once.
-ls -l data/secret_key
-```
+A database created while the board still had accounts and an observatory
+switcher keeps their tables (`users`, `observer_state`, `sites`,
+`site_members`, `site_settings`). Nothing creates, reads, migrates or drops
+them, and no route serves them. `data/secret_key`, `data/smtp_password` and
+`data/auth`, if present, are no longer read.
 
 ### Copying the database: do not use `cp`
 
@@ -98,71 +84,19 @@ src.backup(dst); dst.close(); src.close()"
 (Or `cp` all three of `targets.db`, `-wal` and `-shm` together, but the
 backup API is the one that cannot be got subtly wrong.)
 
-Administration:
+Maintenance, both one-off imports of the banked ds42 run archive:
 
 ```bash
-python3 manage.py list
-python3 manage.py adduser luka --admin
-python3 manage.py passwd luka
-python3 manage.py deluser someone
-python3 manage.py mailtest you@example.org
+python3 manage.py histimport     # past NEOCP polls into the history
+python3 manage.py ds42import     # hand-run ds42 scores into the board
 ```
-
-## 2d. Outgoing mail
-
-Used for one thing: the password-reset link at `/forgot`. The relay is the
-one at `infra.juriclab.org`; everything but the password is already in
-`config.py`.
-
-```bash
-printf '%s' 'the-password' > data/smtp_password
-chmod 600 data/smtp_password
-python3 manage.py mailtest you@example.org   # confirm before trusting it
-```
-
-or set `WHICHNEO_SMTP_PASSWORD` in the environment. **With no password
-configured the site runs exactly as before**, minus the reset link — `/forgot`
-says so plainly instead of pretending to send.
-
-Two things worth knowing when it appears not to work:
-
-- **The website never reports a send failure.** `/forgot` answers identically
-  for an address that exists, one that does not, and one whose message
-  bounced — otherwise the form becomes a way to find out which accounts exist,
-  which on a board with open sign-up is the one thing an attacker cannot learn
-  any other way. Failures go to the log; `manage.py mailtest` is how you see
-  the actual error.
-- **Only accounts with an email on file can reset this way.** Email is
-  optional at sign-up. For everyone else the recovery path is still
-  `manage.py passwd`.
-
-Reset links carry no stored secret: they are signed with `data/secret_key` and
-contain a fingerprint of the account's current password hash, so a link stops
-working the moment it is used and expires after an hour regardless. Replacing
-`data/secret_key` invalidates every outstanding link along with every session.
-
-### The shared password still works, for now
-
-The old `data/auth` credential is still accepted on writes, so a script or a
-browser already using it keeps working:
-
-```bash
-printf 'observer:choose-a-real-password\n' > data/auth
-chmod 600 data/auth
-```
-
-It is transitional. **Delete `data/auth` once everyone has an account** — it
-is one password shared by everyone, which is exactly what accounts exist to
-replace, and a write made with it is attributed to the shared name rather than
-to a person. `GET /status` still reports `auth`, now meaning "writes are
-protected", which is always true.
 
 ## 3. Check it
 
 ```bash
-systemctl --user status whichneo-web.service
-systemctl --user list-timers whichneo-update.timer
-journalctl --user -u whichneo-update.service -f
+systemctl --user status neowhere-web.service
+systemctl --user list-timers neowhere-update.timer
+journalctl --user -u neowhere-update.service -f
 curl -s localhost:8080/status | python3 -m json.tool
 ```
 
@@ -186,7 +120,7 @@ either a port must be opened or this is not the right host for them.
 
 > I'm running a small internal web service on epyc for a collaboration with
 > Višnjan Observatory in Croatia. It's a Python/Flask app on port 8080 serving
-> a read-mostly observing-target board, run under my user account via
+> a read-only observing-target board, run under my user account via
 > `systemd --user`. Collaborators in Croatia need to reach it during their
 > observing nights, so they can't use UW VPN.
 >
@@ -194,10 +128,10 @@ either a port must be opened or this is not the right host for them.
 > entry, or a hostname on the department's web server? Happy to put it behind
 > HTTP basic auth or an IP allowlist for the observatory. Outbound access is
 > only to minorplanetcenter.net; nothing is accepted from the public other
-> than page views and a couple of small state-changing buttons.
+> than page views.
 
 Worth saying in the request that the load is trivial: one HTTP request to MPC
-every five minutes and a handful of page views a night.
+every ten minutes and a handful of page views a night.
 
 ## Honest recommendation
 

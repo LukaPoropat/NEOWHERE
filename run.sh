@@ -4,8 +4,8 @@
 # is visibly down.
 set -euo pipefail
 
-PORT="${WHICHNEO_PORT:-8080}"
-HOST="${WHICHNEO_HOST:-0.0.0.0}"
+PORT="${NEOWHERE_PORT:-8080}"
+HOST="${NEOWHERE_HOST:-0.0.0.0}"
 
 python3 update_neocp.py --loop &
 UPDATER=$!

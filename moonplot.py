@@ -26,8 +26,8 @@ import config
 
 
 def _site(site):
-    """The site to work on. None means the deployment's default."""
-    return config.DEFAULT_SITE if site is None else site
+    """The site to work on. None means config.SITE, L01."""
+    return config.SITE if site is None else site
 
 
 def _y_ticks(lo, hi):
@@ -168,12 +168,15 @@ def render_svg(rows, window_start_ts=None, window_end_ts=None,
     gap_after = ({i for i, d in enumerate(step_deltas) if d > typical_dt * 1.8}
                  if typical_dt else set())
 
+    # Colours here are the dark-theme fallback. The page inlines this SVG, so
+    # the pl-* classes (last in each tag) are repainted by static/style.css
+    # from the theme's tokens -- the same arrangement as skymap.py.
     parts = [
         f'<svg viewBox="0 0 {size_w} {size_h}" width="100%" '
         f'style="max-width:{size_w}px;display:block" role="img" '
-        f'aria-label="Object and Moon altitude across the night">',
+        f'aria-label="Object and Moon altitude across the night" class="plot">',
         f'<rect x="{pad_l}" y="{pad_t}" width="{inner_w}" height="{inner_h}" '
-        f'fill="#0a0c14" stroke="#242b3a"/>',
+        f'fill="#0a0c14" stroke="#242b3a" class="pl-frame"/>',
     ]
 
     # Mark real holes in MPC's data (see gap_after above) so blank canvas
@@ -181,10 +184,10 @@ def render_svg(rows, window_start_ts=None, window_end_ts=None,
     for i in gap_after:
         x0, x1 = px(pts[i].ts), px(pts[i + 1].ts)
         parts.append(f'<rect x="{x0:.1f}" y="{pad_t}" width="{x1 - x0:.1f}" '
-                     f'height="{inner_h}" fill="#12151f"/>')
+                     f'height="{inner_h}" fill="#12151f" class="pl-gap"/>')
         parts.append(f'<text x="{(x0 + x1) / 2:.1f}" y="{pad_t + inner_h / 2:.1f}" '
                      f'fill="#3c4456" font-size="8.5" text-anchor="middle" '
-                     f'font-family="monospace">no data</text>')
+                     f'font-family="monospace" class="pl-label">no data</text>')
 
     # The usable sub-window, shaded behind the curves rather than clipping
     # them -- the same idea as staralt shading twilight on top of its plot.
@@ -194,29 +197,30 @@ def render_svg(rows, window_start_ts=None, window_end_ts=None,
             xw0, xw1 = px(ws), px(we)
             parts.append(f'<rect x="{xw0:.1f}" y="{pad_t}" '
                          f'width="{xw1 - xw0:.1f}" height="{inner_h}" '
-                         f'fill="rgba(95,201,212,.07)"/>')
+                         f'fill="rgba(95,201,212,.07)" class="pl-window"/>')
             parts.append(f'<text x="{(xw0 + xw1) / 2:.1f}" y="{pad_t + inner_h - 6}" '
                          f'fill="#5fc9d4" font-size="8.5" text-anchor="middle" '
-                         f'font-family="monospace">observable window</text>')
+                         f'font-family="monospace" class="pl-window-t">'
+                         f'observable window</text>')
 
     for d in _y_ticks(lo, hi):
         yy = py(d)
         parts.append(f'<line x1="{pad_l}" y1="{yy:.1f}" x2="{pad_l + inner_w}" '
-                     f'y2="{yy:.1f}" stroke="#171d28"/>')
+                     f'y2="{yy:.1f}" stroke="#171d28" class="pl-grid"/>')
         parts.append(f'<text x="{pad_l - 5}" y="{yy + 3:.1f}" fill="#556074" '
                      f'font-size="9" text-anchor="end" '
-                     f'font-family="monospace">{d:g}&#176;</text>')
+                     f'font-family="monospace" class="pl-label">{d:g}&#176;</text>')
 
     n_ticks = min(4, len(pts) - 1) or 1
     for i in range(n_ticks + 1):
         ts = t0 + tspan * i / n_ticks
         xx = px(ts)
         parts.append(f'<line x1="{xx:.1f}" y1="{pad_t}" x2="{xx:.1f}" '
-                     f'y2="{pad_t + inner_h}" stroke="#171d28"/>')
+                     f'y2="{pad_t + inner_h}" stroke="#171d28" class="pl-grid"/>')
         label = fmt(ts)
         parts.append(f'<text x="{xx:.1f}" y="{pad_t + inner_h + 13}" '
                      f'fill="#556074" font-size="9" text-anchor="middle" '
-                     f'font-family="monospace">{label}</text>')
+                     f'font-family="monospace" class="pl-label">{label}</text>')
 
     # The dashed cutoff line, in the staralt convention. It draws MPC's own
     # floor rather than the site's min_alt: we pass oalt=20 in
@@ -230,27 +234,28 @@ def render_svg(rows, window_start_ts=None, window_end_ts=None,
     if lo <= floor <= hi:
         yy = py(floor)
         parts.append(f'<line x1="{pad_l}" y1="{yy:.1f}" x2="{pad_l + inner_w}" '
-                     f'y2="{yy:.1f}" stroke="#c75c5c" stroke-dasharray="4 3"/>')
+                     f'y2="{yy:.1f}" stroke="#c75c5c" stroke-dasharray="4 3" '
+                     f'class="pl-cutoff"/>')
         parts.append(f'<text x="{pad_l + inner_w - 4}" y="{yy - 4:.1f}" '
                      f'fill="#c75c5c" font-size="9" text-anchor="end" '
-                     f'font-family="monospace">MPC cutoff {floor:g}&#176;'
-                     f'</text>')
+                     f'font-family="monospace" class="pl-cutoff-t">'
+                     f'MPC cutoff {floor:g}&#176;</text>')
 
     # A straight line across one of the gaps found above would claim data
     # that was never returned; break the path there instead.
-    def curve(attr, color, dash=None):
+    def curve(attr, color, dash=None, cls=""):
         segs = []
         for i, r in enumerate(pts):
             cmd = "M" if (i == 0 or (i - 1) in gap_after) else "L"
             segs.append(f'{cmd}{px(r.ts):.1f},{py(getattr(r, attr)):.1f}')
         dasharray = f' stroke-dasharray="{dash}"' if dash else ""
         return (f'<path d="{" ".join(segs)}" fill="none" stroke="{color}" '
-                f'stroke-width="1.6"{dasharray}/>')
+                f'stroke-width="1.6"{dasharray} class="{cls}"/>')
 
-    parts.append(curve("alt", "#5fc9d4"))
+    parts.append(curve("alt", "#5fc9d4", cls="pl-obj"))
 
     if moon_from_rows:
-        parts.append(curve("moon_alt", "#9aa3b8", dash="5 3"))
+        parts.append(curve("moon_alt", "#9aa3b8", dash="5 3", cls="pl-moon"))
     else:
         # An independent track has no MPC-shaped holes to break at -- the
         # Moon's position is exactly knowable for every instant in range.
@@ -258,7 +263,7 @@ def render_svg(rows, window_start_ts=None, window_end_ts=None,
             f'{"M" if i == 0 else "L"}{px(t):.1f},{py(v):.1f}'
             for i, (t, v) in enumerate(moon_pts))
         parts.append(f'<path d="{moon_path}" fill="none" stroke="#9aa3b8" '
-                     f'stroke-width="1.6" stroke-dasharray="5 3"/>')
+                     f'stroke-width="1.6" stroke-dasharray="5 3" class="pl-moon"/>')
 
     # Point colour flags the Moon-separation check itself: green when the
     # object clears the observatory's minimum separation at that timestamp,
@@ -274,7 +279,8 @@ def render_svg(rows, window_start_ts=None, window_end_ts=None,
         # 80-column astrometry all speak, so it has to stay reachable.
         stamp = f'{fmt(r.ts)} ({time.strftime("%H:%M", time.gmtime(r.ts))} UT)'
         parts.append(f'<circle cx="{cx:.1f}" cy="{py(r.alt):.1f}" r="2.2" '
-                     f'fill="{color}" stroke="#0a0c14" stroke-width="0.6">'
+                     f'fill="{color}" stroke="#0a0c14" stroke-width="0.6" '
+                     f'class="pl-pt">'
                      f'<title>{stamp}'
                      f' &#8212; object {r.alt:.0f}&#176;, Moon {r.moon_alt:.0f}&#176;, '
                      f'{r.moon_dist:.0f}&#176; apart '
@@ -318,36 +324,41 @@ def render_svg(rows, window_start_ts=None, window_end_ts=None,
                   (pad_l + inner_w - legend_w - 2, pad_t + 12)],
                  key=lambda c: _clearance(*c))
     parts.append(f'<rect x="{lx - 6}" y="{ly - 10}" width="{legend_w}" '
-                 f'height="{legend_h}" fill="#0a0c14" fill-opacity="0.88" rx="3"/>')
+                 f'height="{legend_h}" fill="#0a0c14" fill-opacity="0.88" rx="3" '
+                 f'class="pl-legend"/>')
     parts.append(f'<line x1="{lx}" y1="{ly}" x2="{lx + 16}" y2="{ly}" '
-                 f'stroke="#5fc9d4" stroke-width="1.6"/>')
+                 f'stroke="#5fc9d4" stroke-width="1.6" class="pl-obj"/>')
     parts.append(f'<text x="{lx + 20}" y="{ly + 3}" fill="#9fb0c3" '
-                 f'font-size="9" font-family="monospace">object</text>')
+                 f'font-size="9" font-family="monospace" class="pl-legend-t">object</text>')
     parts.append(f'<line x1="{lx}" y1="{ly + 13}" x2="{lx + 16}" y2="{ly + 13}" '
-                 f'stroke="#9aa3b8" stroke-width="1.6" stroke-dasharray="5 3"/>')
+                 f'stroke="#9aa3b8" stroke-width="1.6" stroke-dasharray="5 3" '
+                 f'class="pl-moon"/>')
     parts.append(f'<text x="{lx + 20}" y="{ly + 16}" fill="#9fb0c3" '
-                 f'font-size="9" font-family="monospace">Moon</text>')
+                 f'font-size="9" font-family="monospace" class="pl-legend-t">Moon</text>')
     parts.append(f'<circle cx="{lx + 8}" cy="{ly + 26}" r="2.2" fill="var(--go)"/>')
     parts.append(f'<text x="{lx + 20}" y="{ly + 29}" fill="#9fb0c3" font-size="9" '
-                 f'font-family="monospace">&gt;{s.moon_sep_min:g}&#176; from Moon</text>')
+                 f'font-family="monospace" class="pl-legend-t">'
+                 f'&gt;{s.moon_sep_min:g}&#176; from Moon</text>')
     parts.append(f'<circle cx="{lx + 8}" cy="{ly + 39}" r="2.2" fill="var(--warn)"/>')
     parts.append(f'<text x="{lx + 20}" y="{ly + 42}" fill="#9fb0c3" font-size="9" '
-                 f'font-family="monospace">&#8804;{s.moon_sep_min:g}&#176; '
-                 f'from Moon</text>')
+                 f'font-family="monospace" class="pl-legend-t">'
+                 f'&#8804;{s.moon_sep_min:g}&#176; from Moon</text>')
 
     parts.append(f'<text x="{size_w / 2:.0f}" y="{size_h - 4}" fill="#556074" '
-                 f'font-size="9.5" text-anchor="middle" font-family="monospace">'
-                 f'time ({tzlabel or "UT"})</text>')
+                 f'font-size="9.5" text-anchor="middle" font-family="monospace" '
+                 f'class="pl-label">time ({tzlabel or "UT"})</text>')
     parts.append(f'<text x="11" y="{size_h / 2:.0f}" fill="#556074" font-size="9.5" '
                  f'text-anchor="middle" font-family="monospace" '
-                 f'transform="rotate(-90 11 {size_h / 2:.0f})">Altitude</text>')
+                 f'transform="rotate(-90 11 {size_h / 2:.0f})" '
+                 f'class="pl-label">Altitude</text>')
     # Names the per-point numbers above -- a horizontal caption rather than a
     # rotated axis title, since that title's own text is far longer than the
     # ~20px band the per-point labels need, and would overrun the canvas
     # edge if forced to rotate in place alongside them.
     parts.append(f'<text x="{size_w / 2:.0f}" y="{label_y0 + label_band_h + 10:.0f}" '
                  f'fill="#556074" font-size="8.5" text-anchor="middle" '
-                 f'font-family="monospace">Moon separation (&#176;), per point</text>')
+                 f'font-family="monospace" class="pl-label">'
+                 f'Moon separation (&#176;), per point</text>')
 
     parts.append("</svg>")
     return "".join(parts)

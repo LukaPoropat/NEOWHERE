@@ -1,24 +1,45 @@
-"""Configuration for visnjan_whichneo.
+"""Configuration for NEOWHERE.
 
-Two different things live here, and they are now kept apart:
+NEOWHERE is the follow-up board for one observatory: L01, Višnjan (Tičan).
+Two kinds of setting live here, kept apart:
 
-  * **The deployment** -- MPC endpoints, timeouts, storage paths, mail,
-    accounts, ds42, the sky-map geometry. One set of these, whatever
-    observatories are served.
+  * **The deployment** -- MPC endpoints, timeouts, storage paths, ds42, the
+    sky-map geometry.
 
-  * **The observatories** -- loaded at the bottom from `sites/*.toml`, one
-    file per site. Everything observatory-specific is a field of a Site
-    rather than a module-level name here, so a module is handed the site it
-    is working on instead of reaching for a global. See sites.py for the type
-    and multisite.md (branch `multisite-plan`) for why.
+  * **The observatory** -- at the bottom: `SITE`, L01's position, telescope,
+    horizon mask, keep-out wedges and observing policy, with the reasoning
+    behind each value beside it. Modules are handed `SITE` as an argument
+    (and default to it), so a test can hand them a modified copy made with
+    dataclasses.replace() rather than patching a global.
 
-L01's own settings, and the reasoning behind each of them, now live in
-sites/L01.toml rather than in this file.
+Every value here is changed by editing this file. Nothing on the website
+edits it.
 """
 
 import os
+from dataclasses import dataclass
+from functools import cached_property
 
-import sites
+
+def env(name, default=None):
+    """Read the setting NEOWHERE_<name> from the environment.
+
+    The project used to be called whichNEO and its variables were
+    WHICHNEO_<name>. Those are still honoured as a fallback, so an existing
+    deployment keeps working after the rename; NEOWHERE_<name> wins when both
+    are set. An empty value counts as set, as it does for os.environ.get.
+    """
+    for prefix in ("NEOWHERE_", "WHICHNEO_"):
+        value = os.environ.get(prefix + name)
+        if value is not None:
+            return value
+    return default
+
+
+# Sent with every request to MPC. Identifies the software and where to find
+# its maintainer, which is what an operator of a public service asks for.
+USER_AGENT = ("NEOWHERE/0.2 (+https://github.com/LukaPoropat/NEOWHERE; "
+              "Visnjan Observatory L01 follow-up planning)")
 
 # --- Data sources ------------------------------------------------------------
 NEOCP_URL = "https://www.minorplanetcenter.net/iau/NEO/neocp.txt"
@@ -38,9 +59,37 @@ NEOCP_CLASSES_URL = (
 EPHEMERIS_URL = "https://cgi.minorplanetcenter.net/cgi-bin/confirmeph2.cgi"
 NEOCP_TIMEOUT_S = 30
 EPHEMERIS_TIMEOUT_S = 60
-# Concurrent per-object requests. Deliberately low: MPC is a shared public
-# service and the update loop has 300 s of headroom.
-EPHEMERIS_WORKERS = 4
+
+# --- Politeness to MPC ---------------------------------------------------------
+# MPC is a shared public service, and NEOWHERE must never be the client it
+# has to throttle or block. Every request goes through mpchttp.py, one at a
+# time, with at least this pause between the end of one and the start of the
+# next, whichever of MPC's hosts they are for.
+MPC_MIN_GAP_S = float(env("MPC_MIN_GAP_S", "1.0"))
+# After a 429, any 5xx, a timeout or a connection error the cycle stops at
+# once and no request is made until the backoff has passed: 30 minutes,
+# doubling while the trouble repeats, up to 4 hours, or longer if MPC's
+# Retry-After asks for it. A clean cycle resets it.
+MPC_BACKOFF_START_S = 1800
+MPC_BACKOFF_MAX_S = 4 * 3600
+# MPC refreshes its variant-orbit table (NEOCP_CLASSES_URL) hourly, so while
+# the NEOCP list is unchanged it is asked for at most this often.
+NEOCP_CLASSES_MAX_AGE_S = 3600
+# The per-object "gap-fill" ephemerides only patch holes in a target page's
+# altitude plot, so they are rationed: at most this many in a cycle, and none
+# in one that starts from an empty database. Objects left out are marked due
+# and caught up in later cycles in which the list has changed, so neither a
+# cold start nor a burst of new astrometry asks MPC for everything at once.
+GAP_FILL_BACKLOG_PER_CYCLE = 5
+# One request at a time is slow when everything is due at once -- a cold
+# start, or the night's first cycle after a long backoff: about 7 s per
+# object. So a cycle stops starting new objects after this long and leaves
+# the rest, still due, to the next one, ten minutes later. That keeps every
+# cycle well inside the systemd unit's TimeoutStartSec (540 s) and the
+# workflow's timeout, either of which would otherwise kill a long cold cycle
+# before its data was kept -- and a cycle that never finishes would start
+# cold again every ten minutes.
+MPC_FETCH_BUDGET_S = 300
 
 # An ephemeris is cached against a signature of the object's NEOCP row, so it
 # is refetched when new astrometry changes the solution. But MPC generates it
@@ -91,69 +140,31 @@ DATA_DIR = os.path.join(BASE_DIR, "data")
 os.makedirs(DATA_DIR, exist_ok=True)
 DB_PATH = os.path.join(DATA_DIR, "targets.db")
 LOG_PATH = os.path.join(DATA_DIR, "update.log")
-# Nightly plan files, in the legacy planner's format. Each site says which
-# directory under here is its own (see a site's plan_dir), so this is only
-# the root they are resolved against.
+# Nightly plan files, in the legacy planner's format: plans/<night>.txt, the
+# directory the observatory's own planner already reads.
 PLAN_DIR = os.path.join(BASE_DIR, "plans")
 WRITE_NIGHTLY_PLAN = True
 
-# --- Accounts ----------------------------------------------------------------
-# Marks the session cookie Secure. Leave it off while the dome reaches the
-# board over plain http://epyc:12600 -- a Secure cookie is simply not sent on
-# an http connection, so turning this on early means nobody at the observatory
-# can log in, with no error to explain why. Turn it on when every route in
-# is https (WHICHNEO_HTTPS=1 in the environment does the same).
-REQUIRE_HTTPS = os.environ.get("WHICHNEO_HTTPS", "") not in ("", "0", "no")
-
-# Open self-service sign-up. The board is a small collaboration, not a public
-# service; if it ever attracts nuisance registrations, set this false and
-# create accounts with `python3 manage.py adduser <name>`.
-ALLOW_SIGNUP = True
-
-# Where the board answers from the outside. Password-reset links are absolute
-# URLs in an email, so they cannot be derived from the request the way every
-# other link on the site can -- a link built from a request to
-# http://epyc:12600 is useless in somebody's inbox.
+# Where the board answers from the outside, if it has a public https address.
+# Only the plan-sync button reads it: writing the plan to a file needs a
+# secure origin, so a visitor on plain http://<machine>:8080 is told that
+# opening this address instead would give them sync to one file. Empty means
+# "not configured", and the button then just explains what is missing.
 #
-# Note this is the DEPLOYMENT's URL and has nothing to do with a Site below.
-SITE_URL = os.environ.get("WHICHNEO_SITE_URL", "https://whichneo.juriclab.org")
+# Note this is the DEPLOYMENT's URL and has nothing to do with SITE below.
+SITE_URL = env("SITE_URL", "").strip()
 
-# --- Outgoing mail ------------------------------------------------------------
-# The relay at infra.juriclab.org. The password is NOT here: it comes from
-# WHICHNEO_SMTP_PASSWORD or data/smtp_password, both outside the repository.
-# With no password configured the site runs exactly as before, minus the
-# reset link.
-SMTP_HOST = os.environ.get("WHICHNEO_SMTP_HOST", "mail.infra.juriclab.org")
-SMTP_PORT = int(os.environ.get("WHICHNEO_SMTP_PORT", "587"))
-SMTP_USER = os.environ.get("WHICHNEO_SMTP_USER", "whichneo@infra.juriclab.org")
-SMTP_FROM = os.environ.get("WHICHNEO_SMTP_FROM", "whichneo@infra.juriclab.org")
-SMTP_STARTTLS = True
-SMTP_TIMEOUT_S = 20
-
-# Where the feedback form's messages go. One fixed address, never anything the
-# sender can influence: a public form that mails an arbitrary recipient is an
-# open relay with extra steps.
-FEEDBACK_TO = os.environ.get("WHICHNEO_FEEDBACK_TO", "ds2004@uw.edu")
-
-# What one address may send in an hour. Generous for a person, tight enough
-# that the form is not worth automating against.
-FEEDBACK_LIMIT = 5
-FEEDBACK_WINDOW_S = 3600
-FEEDBACK_MAX_CHARS = 4000
-
-# How long a password-reset link stays good. Long enough to survive a night
-# shift and a slow mail queue, short enough that a link left in an inbox is
-# not a standing key to the account.
-RESET_TOKEN_MAX_AGE_S = 3600
-
-# An invitation is a different situation from a reset and needs a different
-# window. A reset is asked for by someone sitting at the page, waiting; an
-# hour is generous. An invitation is pushed at someone who was not expecting
-# it, and the clock starts when it is minted, not when it is read -- so an
-# hour means anyone invited while they are asleep, or during a mail deferral,
-# gets a link that is already dead when they open it, and no way to tell that
-# from a broken board.
-INVITE_TOKEN_MAX_AGE_S = 86400
+# The owner's personal site, which NEOWHERE is dressed as a page of: every
+# page carries that site's header, and its nav links (Home, Research, ...)
+# are this plus the page name. A root path works too, and is what the static
+# copy published at <site>/NEOWHERE/ uses (export_static.py --home-url): "/"
+# makes Research "/research.html" on the same origin, from a page at any
+# depth -- which "../" would not, from /NEOWHERE/target/<desig>/. Always ends
+# in "/" so the page names can be appended; an empty value means the default
+# rather than "this directory".
+HOME_URL = env("HOME_URL", "").strip() or "https://lukaporopat.github.io/"
+if not HOME_URL.endswith("/"):
+    HOME_URL += "/"
 
 # --- ds42 -------------------------------------------------------------------
 # The Bayesian tracklet classifier we run alongside digest2. Lives outside
@@ -163,49 +174,390 @@ INVITE_TOKEN_MAX_AGE_S = 86400
 # Off unless the install is actually present, so a clone without it, or a
 # machine that never had it, behaves exactly as before. Scoring is best
 # effort in every sense: a failure is logged and the cycle carries on.
-DS42_ROOT = os.environ.get("WHICHNEO_DS42_ROOT", "/home/devanshi-s04/ds42")
+DS42_ROOT = env("DS42_ROOT", os.path.join(os.path.dirname(BASE_DIR), "ds42"))
 DS42_SRC = os.path.join(DS42_ROOT, "src")
 DS42_BIN = os.path.join(DS42_ROOT, "venv", "bin", "ds42")
 DS42_MODEL = os.path.join(DS42_ROOT, "data", "digest2.model.csv")
 DS42_OBSCODES = os.path.join(DS42_ROOT, "data", "ObsCodesF.html")
-DS42_ENABLED = os.environ.get("WHICHNEO_DS42", "1") not in ("0", "no", "")
+DS42_ENABLED = env("DS42", "1") not in ("0", "no", "")
 # One subprocess scores every object that needs one, so this bounds the whole
 # batch, not a single object. Measured: 73 objects in 4.8 s including the
 # 1.5 s model load.
 DS42_TIMEOUT_S = 180
 
-UPDATE_INTERVAL_S = 300
+# Ten minutes between update cycles, here and in the published copy's
+# workflow -- NEOCP rarely changes faster, and MPC is spared half the polls.
+UPDATE_INTERVAL_S = 600
 WEB_POLL_INTERVAL_S = 20
-
+# The static copy on GitHub Pages changes only when a deploy lands, every ten
+# minutes at best, so its board asks for the newest files less often.
+STATIC_POLL_INTERVAL_S = 60
 
 
 # =============================================================================
-# The observatories this deployment serves
+# The observatory: L01, Višnjan (Tičan)
 # =============================================================================
-# One TOML file per site in sites/, loaded at import. L01 is site 1 and is
-# described by sites/L01.toml exactly as any other observatory would be --
-# nothing in the code knows it by name, so a bug in its path is found rather
-# than hidden.
-#
-# A bad site file raises here rather than being skipped with a warning. A
-# site whose horizon mask failed to load would still produce a board, and
-# that board would be confidently wrong about where a telescope can point.
-SITES_DIR = os.environ.get("WHICHNEO_SITES_DIR",
-                           os.path.join(BASE_DIR, "sites"))
-SITES = sites.load_dir(SITES_DIR)
+# Equatorial radius, the same figure MPC's parallax constants are expressed
+# against. Only used to turn rho_cos_phi / rho_sin_phi back into metres.
+A_EARTH_M = 6378137.0
 
-# The site a request that names none gets. Lowest id, which is L01 here, so a
-# signed-out visitor sees exactly the board they saw before several sites
-# existed.
-DEFAULT_SITE = SITES[min(SITES)]
 
-# How many observatories this deployment will serve at once, counting both
-# the ones defined by a file and the ones created through sign-up.
-#
-# A real number rather than a vague worry. Only the ephemeris fetch is
-# per-observatory, measured over 300 cycles on the live board at 1.1 fetches
-# per cycle -- about 306 a day per site. Twenty-five is therefore roughly 5
-# requests a minute and ~8,000 fetches a day against MPC: comfortably inside
-# what a small institutional service can justify without asking anyone's
-# permission, with headroom to raise it once real usage is visible.
-ACTIVE_SITE_CAP = int(os.environ.get("WHICHNEO_SITE_CAP", "25"))
+@dataclass
+class Site:
+    """Everything NEOWHERE needs to know about the observatory.
+
+    There is exactly one, SITE below. It is a type rather than a pile of
+    module-level names so that the planner's modules can be handed it as an
+    argument -- which is what lets a test ask "what if this sector were hard"
+    with dataclasses.replace(config.SITE, ...) instead of patching config.
+
+    The derived values at the bottom are computed once and cached: the sector
+    arrays are read on every vectorised alt/az scan, and the EarthLocation is
+    used for every ephemeris batch. Their imports are lazy so that importing
+    config never pays for numpy and astropy.
+    """
+
+    # --- Identity and geometry ---------------------------------------------
+    # The site_id every per-observatory row in data/targets.db carries. The
+    # column dates from when the board served several observatories; it is
+    # kept, always 1, rather than migrated away.
+    id: int
+    # Parallax constants rather than a lat/lon, so the site matches exactly
+    # what Find_Orb and the MPC use for this code.
+    obscode: str
+    name: str
+    # The telescope, as the page header shows it.
+    telescope: str
+    lon_deg: float
+    rho_cos_phi: float
+    rho_sin_phi: float
+
+    # --- Clock --------------------------------------------------------------
+    display_tz: str
+    night_rollover_hour_ut: int
+
+    # --- Horizon / dome mask -----------------------------------------------
+    # (az_start, az_end, minimum observable altitude or None, hardness,
+    # reason) -- see SITE below for what each kind means.
+    horizon_mask: tuple
+    sector_names: tuple
+    # (az_from, az_to, min_altitude, reason), the arc running CLOCKWISE from
+    # az_from. Never advisory: a hit here is a refusal with no override.
+    keepout_wedges: tuple
+    min_alt: float
+    max_altitude: float | None
+    mpc_server_min_alt: float
+
+    # --- Telescope ----------------------------------------------------------
+    fov_arcsec: float
+    interpolate_ahead_s: int
+
+    # --- Filter cascade -----------------------------------------------------
+    max_mag: float
+    sun_alt_max: float
+    moon_sep_min: float
+    min_score: int
+    min_arc_days: float
+    max_not_seen_days: float
+    min_motion: float
+    max_scatteredness: tuple
+    scatteredness_warn: tuple
+    neo_only: bool
+    neo_q_max: float
+    neo_e_min: float
+    skip_already_observed: bool
+    blacklist: tuple
+    high_priority_surveys: tuple
+    low_priority_surveys: tuple
+
+    # --- Exposures ----------------------------------------------------------
+    exposure_base_min: float
+    exposure_ref_mag: float
+    exposure_min_per_mag: float
+    exposure_floor_min: float
+    exposure_frames: int
+    exposure_speed_bands: tuple
+    exposure_fastest_sec: int
+
+    # --- Ranking ------------------------------------------------------------
+    default_sort: str
+    rank_weights: dict
+    arc_saturate_days: float
+    mag_bright: float
+
+    def __post_init__(self):
+        """Freeze the sequence-valued settings.
+
+        Two of them are cached as numpy arrays below, so a list that
+        something appended to later would leave the cache and the setting
+        disagreeing -- with no error.
+        """
+        self.horizon_mask = tuple(tuple(s) for s in self.horizon_mask)
+        self.sector_names = tuple(self.sector_names)
+        self.keepout_wedges = tuple(tuple(w) for w in self.keepout_wedges)
+        self.max_scatteredness = tuple(self.max_scatteredness)
+        self.scatteredness_warn = tuple(self.scatteredness_warn)
+        self.blacklist = tuple(self.blacklist)
+        self.high_priority_surveys = tuple(self.high_priority_surveys)
+        self.low_priority_surveys = tuple(self.low_priority_surveys)
+        self.exposure_speed_bands = tuple(tuple(b)
+                                          for b in self.exposure_speed_bands)
+
+    # --- Derived, cached ----------------------------------------------------
+
+    @cached_property
+    def min_alt_by_sector(self):
+        """Mask floor per sector, as an array. inf means the whole sector is
+        discouraged at every altitude."""
+        import numpy as np
+        # Indexed rather than unpacked: an entry that grows another field
+        # must not turn into a crash in the middle of an update cycle.
+        return np.array([np.inf if e[2] is None else e[2]
+                         for e in self.horizon_mask])
+
+    @cached_property
+    def hard_by_sector(self):
+        """Whether violating a sector's limit refuses or merely warns."""
+        import numpy as np
+        return np.array([e[3] == "hard" for e in self.horizon_mask])
+
+    @cached_property
+    def earth_location(self):
+        """The site as an astropy EarthLocation, from its parallax
+        constants."""
+        import numpy as np
+        import astropy.units as u
+        from astropy.coordinates import EarthLocation
+        lon = np.radians(self.lon_deg)
+        return EarthLocation.from_geocentric(
+            self.rho_cos_phi * A_EARTH_M * np.cos(lon) * u.m,
+            self.rho_cos_phi * A_EARTH_M * np.sin(lon) * u.m,
+            self.rho_sin_phi * A_EARTH_M * u.m,
+        )
+
+    @cached_property
+    def lat_deg(self):
+        """Geodetic latitude, recovered from the parallax constants."""
+        return float(self.earth_location.lat.deg)
+
+    @cached_property
+    def height_m(self):
+        import astropy.units as u
+        return float(self.earth_location.height.to(u.m).value)
+
+    @cached_property
+    def coords_text(self):
+        """Where the telescope is, for the top of the board:
+        '45.2909°N 13.74930°E 381 m'."""
+        lat = self.lat_deg
+        lon = ((self.lon_deg + 180.0) % 360.0) - 180.0
+        return (f"{abs(lat):.4f}°{'N' if lat >= 0 else 'S'} "
+                f"{abs(lon):.5f}°{'E' if lon >= 0 else 'W'} "
+                f"{self.height_m:.0f} m")
+
+    def __repr__(self):
+        return f"<Site {self.obscode}>"
+
+
+# Values marked TBD are placeholders awaiting confirmation from Luka -- see
+# TBD.md. Thresholds marked "legacy" are the defaults recovered from the
+# observatory's own planner (planets-new.py), so our output can be compared
+# against its.
+SITE = Site(
+    id=1,
+    obscode="L01",
+    name="Višnjan (Tičan)",
+    # Project Pluto's details.txt (mpcdata/) entry for L01.
+    telescope="1.0-m f/2.9 reflector + CCD",
+
+    # Derived from the official MPC parallax constants rather than a
+    # hardcoded lat/lon, so the site matches exactly what Find_Orb and the
+    # MPC use for L01.
+    # ObsCodes.htm: "L01  13.749300.704742+0.707169Visnjan Observatory, Tican"
+    # These resolve to 45.2909 N, 13.74930 E, 381 m.
+    lon_deg=13.74930,
+    rho_cos_phi=0.704742,
+    rho_sin_phi=0.707169,
+
+    # The board is read at the observatory, so times are shown in Višnjan
+    # local time. UTC is kept alongside because that is what MPC, the plan
+    # file and the 80-column astrometry format all use -- the plan file stays
+    # UTC on purpose.
+    display_tz="Europe/Zagreb",
+    # The legacy planner treats a night as 11:00 UT to 11:00 UT the next
+    # day, so a session spanning midnight stays one unit and names one output
+    # file.
+    night_rollover_hour_ut=11,
+
+    # --- Horizon / dome mask --------------------------------------------------
+    # (az_start, az_end, minimum observable altitude, hardness, reason).
+    # A minimum of None means the whole sector is discouraged at every
+    # altitude. Sectors are 45 deg wide starting at 337.5; N wraps through 0.
+    # The sector lookup is arithmetic on those fixed spans rather than a
+    # search, so the azimuth edges must not be changed.
+    #
+    # HARDNESS is the important field:
+    #
+    #   "soft"  the sky there is poor, not unreachable. Rows are KEPT and the
+    #           target stays in the queue carrying a warning.
+    #   "hard"  the telescope genuinely cannot point there -- terrain, a
+    #           building, a mount limit. Rows are rejected outright.
+    #
+    # Everything is soft today because every limit we have is a preference,
+    # not an obstruction: north is avoided because Trieste sits 41 km away at
+    # bearing 3 deg and lights up that sky, not because anything blocks it.
+    # Deleting targets for that reason would mean an impactor discovered in
+    # the north simply never appeared on this board. It is also how the
+    # observatory's own planner behaves -- planets-new.py has no azimuth mask
+    # at all, only a flat altitude floor.
+    #
+    # Mark a sector "hard" only once Luka confirms it is a physical
+    # obstruction.
+    #
+    # TBD -- from observer notes containing two unresolved conflicts:
+    #   * "northwest is 50 degrees" vs later "Northwest = 40"  -> using 40
+    #   * "below 30-40 degrees in the west" vs "West = 40"     -> using 40
+    #   * SW was never specified                               -> interpolated 30
+    # The fifth field is the REASON, and it is the field that decides whether
+    # a limit can ever safely be relaxed. The board shows it beside the value.
+    horizon_mask=(
+        (337.5, 22.5, None, "soft",
+         "Trieste's light dome, 41 km away at bearing 3°"),
+        (22.5, 67.5, 20.0, "soft", "observer: above 20° in the south and east"),
+        (67.5, 112.5, 20.0, "soft", "observer: above 20° in the south and east"),
+        (112.5, 157.5, 20.0, "soft",
+         "observer: above 20° in the south and east"),
+        (157.5, 202.5, 20.0, "soft",
+         "observer: above 20° in the south and east"),
+        (202.5, 247.5, 30.0, "soft",
+         "TBD: never specified, interpolated between S and W"),
+        (247.5, 292.5, 40.0, "soft", "observer: West = 40°"),
+        (292.5, 337.5, 40.0, "soft", "observer: Northwest = 40°"),
+    ),
+    sector_names=("N", "NE", "E", "SE", "S", "SW", "W", "NW"),
+
+    # --- Keep-out wedges: hard, and about the equipment -----------------------
+    # Sky the telescope must not be pointed at, whatever else is true.
+    #
+    # Deliberately NOT part of the horizon mask. That mask is advisory -- it
+    # describes sky that is poor because of Trieste's light dome, and it never
+    # removes a target, because an impactor discovered in a light-polluted
+    # direction still has to appear on the board. These are the opposite: a
+    # slew into one risks damaging the mount, so they reject outright and no
+    # display setting, filter or view can bring the affected rows back.
+    #
+    # Each entry is (az_from, az_to, min_altitude, reason). The arc runs
+    # CLOCKWISE from az_from to az_to, so (270, 45) is west -> north ->
+    # north-east, the northern half, and NOT the southern one. Getting that
+    # backwards would cut 87% of a typical night's rows rather than 9%.
+    #
+    # Below min_altitude inside the arc is forbidden; above it is allowed.
+    # 247.5 rather than 270: the western edge started at due west, and a
+    # target tracking down the west-south-west slipped under it for a whole
+    # night -- P22pZo5 ran from azimuth 189 to 269 and never once entered the
+    # wedge, while being far enough west to be a problem. 247.5 is the W
+    # sector's own boundary, so the rule reads as "W, NW, N and NE below 70
+    # degrees" rather than as an arbitrary number.
+    #
+    # This has now moved once in response to a target someone spotted.
+    # Fitting a safety limit to individual complaints will keep finding gaps:
+    # the real answer is the mount's actual limit from the observatory, which
+    # is open question 1 in TBD.md. Find_Orb supports a continuous horizon
+    # profile (site_L01.txt) if L01 has one, and we should use it directly if
+    # so.
+    keepout_wedges=(
+        (247.5, 45.0, 70.0, "mount/dome collision risk"),
+    ),
+
+    # Flat floor applied in addition to the mask.
+    min_alt=15.0,                    # legacy
+    # Zenith blind spot. The observer mentioned an upper elevation limit but
+    # gave no value; common on fork mounts. None disables the check.
+    max_altitude=None,               # TBD
+    # Altitude floor handed to MPC as the `oalt` parameter, so the server
+    # never returns rows below it. Note this dominates min_alt -- the legacy
+    # planner sets minAlt=15 while also passing oalt=20, so its 15 can never
+    # fire.
+    mpc_server_min_alt=20.0,
+
+    # --- Telescope field --------------------------------------------------------
+    # Square field used to overlay the uncertainty map and report what
+    # fraction of an object's cloud one pointing covers. 2600 is Luka's
+    # figure. The legacy MPCS tool's own config (MPCS.ini) says FOV = 2562;
+    # 1.5% apart, so one of them is rounded or stale. Recorded here so the
+    # discrepancy is not lost.
+    fov_arcsec=2600,
+    # Ephemerides are interpolated this far ahead, so coordinates account for
+    # the time it takes to slew and settle.
+    interpolate_ahead_s=600,
+
+    # --- Filter cascade ---------------------------------------------------------
+    max_mag=21.6,                    # legacy (we previously used 21.7)
+    sun_alt_max=-15.0,               # legacy
+    moon_sep_min=20.0,               # legacy
+    min_score=25,                    # legacy: digest2 floor
+    min_arc_days=0.01,               # legacy
+    max_not_seen_days=4.0,           # legacy
+    min_motion=0.7,                  # legacy: arcsec/min, rejects main-belt
+    max_scatteredness=(2000, 2000),  # legacy: arcsec spread of uncertainty map
+    scatteredness_warn=(1000, 800),  # legacy: warn but do not discard
+    # Keep only NEO-like or otherwise unusual orbits.
+    neo_only=True,                   # legacy
+    neo_q_max=1.3,                   # legacy
+    neo_e_min=0.5,                   # legacy
+    # Discard objects L01 has already observed.
+    skip_already_observed=True,      # legacy
+    blacklist=(),                    # TBD
+    high_priority_surveys=(),        # TBD
+    low_priority_surveys=(),         # TBD
+
+    # --- Exposures --------------------------------------------------------------
+    # The observatory's real rule, recovered from the legacy planner:
+    #     minutes = 10 + (magnitude - 18) * 5
+    exposure_base_min=10.0,
+    exposure_ref_mag=18.0,
+    exposure_min_per_mag=5.0,
+    # The formula is linear and unbounded, so it goes negative for bright
+    # targets -- V=12.5 yields -17.5 minutes. The legacy planner prints that
+    # verbatim. Clamped here; ask Luka what the floor should really be.
+    exposure_floor_min=1.0,          # TBD
+
+    # --- Frames: the observatory's own speed table ------------------------------
+    # Given by Luka. A fixed number of frames for every target, with the
+    # length of each frame set by how fast the object is moving -- the faster
+    # it goes, the shorter each frame has to be to stop it trailing across
+    # the detector.
+    #
+    #   0-5 "/min -> 30 s,  5-25 -> 15 s,  25-50 -> 10 s,
+    #   50-100    ->  5 s, 100-200 -> 2 s,  200+  ->  1 s
+    #
+    # Upper bound INCLUSIVE, so a target at exactly 25.00 "/min gets 15 s,
+    # not 10. MPC reports motion to two decimals, so exact boundary values are
+    # rare but do occur.
+    #
+    # Note this is a SEPARATE quantity from the exposure_* values above. Those
+    # give obsExposure -- total integration in minutes, from magnitude,
+    # inherited from planets-new.py. This gives the per-frame instruction,
+    # from speed. They are not meant to agree and generally do not: a slow
+    # target here gets 36 x 30 s = 18 minutes on sky while its obsExposure
+    # asks for around 27.
+    exposure_frames=36,
+    exposure_speed_bands=(           # (max "/min inclusive, seconds per frame)
+        (5.0, 30),
+        (25.0, 15),
+        (50.0, 10),
+        (100.0, 5),
+        (200.0, 2),
+    ),
+    exposure_fastest_sec=1,          # anything above the last band
+
+    # --- Ranking ----------------------------------------------------------------
+    # Default ordering is chronological by time of maximum altitude, matching
+    # the legacy planner: the list is a working sequence for the night, not a
+    # desirability ranking. The intrinsic score is retained as a sortable
+    # column so the two views can be compared.
+    default_sort="chronological",    # or "score"
+    rank_weights={"digest2": 2.0, "arc": 1.5, "magnitude": 1.5},
+    arc_saturate_days=3.0,
+    mag_bright=15.0,
+)

@@ -1,7 +1,9 @@
 # Open questions for Luka
 
-Every item is a placeholder in `config.py`. Nothing here was invented to look
-complete — each is a real gap with a default that is probably wrong somewhere.
+Every item is a placeholder in `config.SITE`, in `config.py`. Nothing here
+was invented to look
+complete — each is a real gap with a default that is probably wrong
+somewhere.
 
 Thresholds recovered from the observatory's own planner (`planets-new.py`) are
 marked **legacy**; they are almost certainly right, but worth confirming that
@@ -10,7 +12,7 @@ they are still what you actually use rather than what the code drifted to.
 ## 1. Dome / horizon geometry — which sectors are real obstructions?
 
 **The question has changed shape.** The mask no longer removes anything. Every
-sector is now marked `"soft"` in the site's `horizon_mask`, meaning a target in
+sector is now marked `"soft"` in `config.SITE.horizon_mask`, meaning a target in
 poor sky stays in the queue carrying a warning badge rather than vanishing.
 
 That change was made because the reason for avoiding the north is Trieste's
@@ -72,7 +74,7 @@ What remains open is the *numbers*, not the convention.
 ## 2. Upper elevation limit
 
 You mentioned "lower **and upper** elevation" but gave no upper value. Fork
-mounts commonly have a zenith blind spot. `MAX_ALTITUDE` is unset, so no upper
+mounts commonly have a zenith blind spot. `max_altitude` is unset, so no upper
 limit is applied at all.
 
 ## 3. Exposure floor
@@ -80,7 +82,7 @@ limit is applied at all.
 The rule itself is now known — `minutes = 10 + (V − 18) × 5`, **legacy**.
 
 But it is unbounded below: at V=12.5 it returns −17.5 minutes, which the legacy
-planner prints verbatim. We clamp at `EXPOSURE_FLOOR_MIN = 1.0`. What should
+planner prints verbatim. We clamp at `exposure_floor_min = 1.0`. What should
 the real floor be? Is there also a maximum total integration per target?
 
 ## 4. Confirm the recovered thresholds
@@ -89,17 +91,17 @@ All **legacy**, all now active:
 
 | Setting | Value |
 |---|---|
-| `MIN_SCORE` | 25 |
-| `MIN_ARC_DAYS` | 0.01 |
-| `MAX_NOT_SEEN_DAYS` | 4 |
-| `MAX_MAG` | 21.6 |
-| `MIN_MOTION` | 0.7 ″/min |
-| `MOON_SEP_MIN` | 20° |
-| `SUN_ALT_MAX` | −15° |
-| `MAX_SCATTEREDNESS` | (2000, 2000)″ |
-| `NEO_ONLY` | q < 1.3 or e > 0.5 |
+| `min_score` | 25 |
+| `min_arc_days` | 0.01 |
+| `max_not_seen_days` | 4 |
+| `max_mag` | 21.6 |
+| `min_motion` | 0.7 ″/min |
+| `moon_sep_min` | 20° |
+| `sun_alt_max` | −15° |
+| `max_scatteredness` | (2000, 2000)″ |
+| `neo_only` | q < 1.3 or e > 0.5 |
 
-Note `MIN_ALT = 15` is effectively dead: we pass `oalt=20` to MPC (as the
+Note `min_alt = 15` is effectively dead: we pass `oalt=20` to MPC (as the
 legacy planner does), so the server never returns anything below 20°. The 15
 can only matter if raised above 20. Worth deciding which number you actually
 want.
@@ -107,7 +109,7 @@ want.
 ## 5. Already-observed rule
 
 The legacy planner discards any object whose astrometry already contains an
-`L01` observation. We reproduce this (`SKIP_ALREADY_OBSERVED`). Should a target
+`L01` observation. We reproduce this (`skip_already_observed`). Should a target
 really drop out after a single night, or should it come back for a second
 epoch after some interval?
 
@@ -123,7 +125,7 @@ something parses positionally.
 
 ## 7. Survey priorities
 
-`HIGH_PRIORITY_SURVEYS` / `LOW_PRIORITY_SURVEYS` are empty. The tabular feed
+`high_priority_surveys` / `low_priority_surveys` are empty. The tabular feed
 does not carry the discovering survey; we guess it from the designation prefix,
 which is a heuristic. Does survey affect your priorities in practice?
 

@@ -1,0 +1,208 @@
+# Publishes NEOWHERE as a static site on GitHub Pages, at
+# https://lukaporopat.github.io/NEOWHERE/ -- a project site on the same origin
+# as the owner's user site, whose nav already links to NEOWHERE/.
+#
+# Live only: each run picks up the previous run's working data (the board's
+# database and tonight's plan, from the Actions cache), runs ONE update cycle
+# against MPC, writes the site with export_static.py and deploys it. No
+# history is recorded (--no-history) and none is published. Nothing is
+# committed anywhere.
+#
+# Only around the night: from four hours before nightfall at L01 until dawn,
+# "night" being the board's own (the Sun below the site's sun_alt_max, -15
+# deg). Outside that the last deploy -- the night's last snapshot -- stays up.
+#
+# Needs Settings -> Pages -> Build and deployment -> Source: "GitHub Actions".
+name: Publish the board
+
+on:
+  schedule:
+    # Every ten minutes through the UTC hours an update window can ever
+    # reach at L01: `python nightwindow.py --cron-hours` over 2026-2035, with
+    # a quarter of an hour's margin either side. Windows open between 12:51
+    # (early December) and 16:55 UTC (late June), and close between 01:18
+    # (mid June) and 05:15 UTC (early January). Cron runs in UTC, so summer
+    # time changes nothing here. The gate job below decides each run to the
+    # minute; selftest.py checks this line still covers every window.
+    - cron: "*/10 0-5,12-23 * * *"
+    # The weekly keep-alive (job `keepalive`); told apart by
+    # github.event.schedule, so keep the two strings in step. At 12:00 on a
+    # Monday both lines fire, as two separate runs: this one only re-enables
+    # the workflow, the ten-minute one goes through the gate as usual.
+    - cron: "0 12 * * 1"
+  # A code change publishes at once, whatever the time.
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Publish now even outside the night's update window"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read  # least privilege; each job asks for what it needs
+
+jobs:
+  # Cheap: a checkout and the system Python, no pip install. Pure standard
+  # library (nightwindow.py), so a closed window costs seconds and touches
+  # neither MPC nor Pages.
+  gate:
+    # Not on the weekly keep-alive tick: that run only re-enables the
+    # workflow (job `keepalive`), and must not publish a Monday-noon board.
+    # The ten-minute line still fires at 12:00 on Mondays as its own event.
+    if: github.event.schedule != '0 12 * * 1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      open: ${{ steps.gate.outputs.open }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - id: gate
+        name: Is it inside tonight's update window?
+        env:
+          # A push, or a manual run with "force", publishes regardless.
+          FORCE: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.force) }}
+        run: |
+          if [ "$FORCE" = "true" ]; then
+            echo "Gate bypassed: $GITHUB_EVENT_NAME."
+            echo "open=true" >> "$GITHUB_OUTPUT"
+          else
+            python3 nightwindow.py
+          fi
+
+  publish:
+    needs: gate
+    if: needs.gate.outputs.open == 'true'
+    runs-on: ubuntu-24.04  # pinned: Python 3.12 is ready-built here
+    timeout-minutes: 15
+    # Here rather than on the workflow, so a queued deploy never cancels the
+    # weekly keep-alive.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url || steps.first_try.outputs.page_url }}
+    env:
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      # The previous run's working data, so this cycle only asks MPC what is
+      # new: the NEOCP list alone while no object in it has changed, and
+      # otherwise the list, two tables and four requests per changed object. A miss means
+      # one cold cycle of three requests per candidate, one at a time (see
+      # README.md, "Load on MPC"). The data also carries the MPC backoff.
+      # Not history and never published -- just the board's own database and
+      # tonight's plan, under a new key each run; restore-keys picks the
+      # newest. GitHub evicts cache entries unused for 7 days.
+      - name: Restore the last run's working data
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data/targets.db*
+            plans
+          key: board-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: board-
+
+      # The exit code is the contract (update_neocp.py, EXIT_*):
+      #   0   a clean cycle: keep the data, publish it.
+      #   75  MPC trouble (429, 5xx, no answer) stopped the cycle, or an earlier
+      #       backoff is still running and no request was made: keep the data
+      #       -- it carries the backoff, which must outlive this run -- but
+      #       publish nothing; the last deploy stays up.
+      #   any other code, or none (killed, timed out): a crash. Keep nothing
+      #       and publish nothing; the next run starts from the last good data.
+      - name: One update cycle
+        id: update
+        run: |
+          set +e
+          python update_neocp.py --no-history
+          code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          exit $code
+        continue-on-error: true
+
+      - name: Keep the working data for the next run
+        if: steps.update.outputs.code == '0' || steps.update.outputs.code == '75'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data/targets.db*
+            plans
+          key: board-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # Only a clean cycle is published -- after a cache miss a failed one
+      # would have no earlier queue to fall back on, and would replace the
+      # last good board with an empty one. The last deploy stays up, with its
+      # own "Last update", and the run stays green with an annotation rather
+      # than mailing a failure every ten minutes while MPC is down.
+      - if: steps.update.outputs.code == '75'
+        run: echo "::warning::MPC trouble or backoff; no request was retried, nothing is published, and the last deploy stays up."
+
+      - if: steps.update.outputs.code != '0' && steps.update.outputs.code != '75'
+        run: echo "::error::The update cycle crashed (exit '${{ steps.update.outputs.code }}'); its data is not kept and the last deploy stays up."
+
+      - name: Write the static site
+        if: steps.update.outputs.code == '0'
+        run: python export_static.py --out _site --base /NEOWHERE/
+
+      - if: steps.update.outputs.code == '0'
+        uses: actions/configure-pages@v5
+
+      - if: steps.update.outputs.code == '0'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+          retention-days: 1
+
+      # GitHub sometimes can't find the package it was just handed ("No
+      # artifacts named github-pages"): a second try half a minute later goes
+      # through.
+      - id: first_try
+        if: steps.update.outputs.code == '0'
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+
+      - if: steps.first_try.outcome == 'failure'
+        run: sleep 30
+
+      - id: deployment
+        if: steps.first_try.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+
+  # GitHub disables a scheduled workflow in a public repository after 60 days
+  # without repository activity, and this one commits nothing -- there is no
+  # longer a daily push of state to keep it alive. So once a week it
+  # re-enables itself through the REST API, which is what keep-alive tools
+  # rely on to restart that clock. The only job with any write access, and
+  # that only to Actions, not to the code. If the workflow is ever disabled
+  # regardless, a push or "Enable workflow" on the Actions tab restarts it.
+  keepalive:
+    if: github.event.schedule == '0 12 * * 1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Re-enable this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/publish.yml/enable"

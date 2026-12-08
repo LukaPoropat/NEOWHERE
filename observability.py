@@ -1,8 +1,8 @@
 """Observability calculations for one observatory.
 
 Every function that depends on where the telescope is takes a `site`. Passing
-none means the deployment's default site, which is how the single-observatory
-board calls it -- see sites.py.
+none means config.SITE, L01, which is how the board calls it; tests pass a
+modified copy.
 """
 
 import time
@@ -26,12 +26,8 @@ _SIDEREAL_RATE = 1.0027379093
 
 
 def _site(site):
-    """The site to work on. None means the deployment's default.
-
-    This is the one place in the module that still reaches for a global, so
-    when several sites exist it is the one line to delete.
-    """
-    return config.DEFAULT_SITE if site is None else site
+    """The site to work on. None means config.SITE, L01."""
+    return config.SITE if site is None else site
 
 
 def earth_location(site=None):
@@ -336,7 +332,7 @@ def compute(rows, when=None, scan_hours=24, scan_step_min=2, site=None):
 
     Instantaneous values use a full astropy transform; the forward scan that
     yields observing windows uses the analytic path so the whole update stays
-    well inside the five-minute budget.
+    well inside the ten-minute budget.
     """
     if not rows:
         return rows

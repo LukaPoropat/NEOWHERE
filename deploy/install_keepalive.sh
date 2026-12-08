@@ -3,8 +3,8 @@
 set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PORT="${WHICHNEO_PORT:-12600}"
-TAG="# whichneo-keepalive"
+PORT="${NEOWHERE_PORT:-12600}"
+TAG="# neowhere-keepalive"
 KEEPALIVE="$APP_DIR/deploy/keepalive.sh"
 
 chmod +x "$KEEPALIVE" "$APP_DIR/run.sh"
@@ -13,8 +13,8 @@ chmod +x "$KEEPALIVE" "$APP_DIR/run.sh"
 existing="$(crontab -l 2>/dev/null | grep -v "$TAG" || true)"
 {
   [ -n "$existing" ] && printf '%s\n' "$existing"
-  echo "@reboot WHICHNEO_PORT=$PORT $KEEPALIVE $TAG"
-  echo "*/3 * * * * WHICHNEO_PORT=$PORT $KEEPALIVE $TAG"
+  echo "@reboot NEOWHERE_PORT=$PORT $KEEPALIVE $TAG"
+  echo "*/3 * * * * NEOWHERE_PORT=$PORT $KEEPALIVE $TAG"
 } | crontab -
 
 echo "Installed:"

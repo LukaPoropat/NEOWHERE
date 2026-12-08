@@ -1,12 +1,24 @@
-"""NEOCP update cycle. Run every 5 minutes; the website only reads the DB.
+"""NEOCP update cycle for L01. Run every 10 minutes; the website only reads
+the DB.
 
 All astronomy, filtering and ordering happens here precisely so that page
 loads do no computation and stay fast.
 
-Network cost is kept down two ways: objects rejected by the cheap NEOCP-level
-filters never trigger a per-object request at all, and ephemerides are cached
-against a signature of the object's NEOCP row so they are re-requested only
-when new observations change the solution.
+Network cost is kept down three ways: everything is computed for one
+observatory, L01 (config.SITE), so each object's ephemeris is asked of MPC
+once; objects rejected by the cheap NEOCP-level filters never trigger a
+per-object request at all; and ephemerides are cached against a signature of
+the object's NEOCP row so they are re-requested only when new observations
+change the solution.
+
+And MPC is asked politely, always. Every request goes through mpchttp.py:
+one at a time, at least config.MPC_MIN_GAP_S apart. A cycle whose NEOCP list
+says nothing new about any object (neocp.list_fingerprint) asks for nothing
+else unless it is due on its own clock -- the hourly variant-orbit table, or
+an ephemeris that has run out of night -- and still recomputes everything
+local, so the board reflects the current time. Any sign of trouble (429, 5xx, a timeout) ends the cycle
+at once and starts a backoff that lasts across cycles; see run_cycle() for
+the exit codes the GitHub workflow reads.
 
 Each cycle's freshly fetched, freshly parsed NEOCP list is also handed
 straight to neocp_history.record_cycle() to build the longitudinal history
@@ -21,19 +33,17 @@ import json
 import logging
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 import config
 import db
 import ds42score
 import ephemeris
+import mpchttp
 import neocp
 import neocp_history
 import output
 import pipeline
 import ranking
-import registry
-import siteconf
 import skyframes
 
 
@@ -47,7 +57,7 @@ def setup_logging(verbose=False):
 
 def cheap_reject(t, site=None):
     """Filters needing no network. Ordered cheapest first."""
-    s = config.DEFAULT_SITE if site is None else site
+    s = config.SITE if site is None else site
     out = []
     if t["score"] < s.min_score:
         out.append("LOW_SCORE")
@@ -170,34 +180,29 @@ def _backfill_history_once(conn, hist_conn):
         db.set_meta(conn, "ds42_history_backfilled", db.utcnow())
         logging.info("history backfill: %d object(s) added, %d resolved",
                      inserted, resolved)
+    except mpchttp.MPCTrouble:
+        raise
     except Exception:
         # Left unflagged so the next cycle retries -- this is a one-off whose
         # only cost is a single archive fetch.
         logging.exception("history backfill failed; will retry next cycle")
 
 
-def run_update(conn, hist_conn=None, source=None, sites=None):
-    """One cycle: the work that is about the objects once, then each site's.
+def run_update(conn, hist_conn=None, source=None, site=None):
+    """One cycle: the work that is about the objects, then L01's half.
 
     The NEOCP list, its orbital parameters, the ds42 scores and the
-    longitudinal history are all properties of the objects themselves, so
-    they are fetched, parsed and recorded ONCE however many observatories are
-    being served. Only the ephemeris is genuinely per-observatory -- MPC
-    computes it for one observatory code -- along with the analysis that
-    follows from it.
+    longitudinal history are properties of the objects themselves. The
+    ephemeris is about the object as seen from L01 -- MPC computes it for one
+    observatory code -- and so is the analysis that follows from it; that
+    half is _run_site().
 
-    Getting that division wrong would not merely be wasteful. Recording the
-    history inside the per-site loop would write N identical snapshots per
-    poll and make the research record a function of how many observatories
-    happened to sign up; see multisite.md.
+    `site` is config.SITE unless a test hands in a modified copy.
+
+    Returns (shared timings, L01's result). A failure is raised, not
+    swallowed: main() records it against L01 so /status shows it.
     """
-    # Every observatory this deployment serves -- the ones defined by a file
-    # and the ones somebody signed up -- with their edited settings applied.
-    # Both halves matter: without the registry a new site would never be
-    # fetched for, and without the overrides the board would show a changed
-    # limit while the cycle kept using the old one.
-    sites = (list(registry.all_sites(conn).values()) if sites is None
-             else [siteconf.effective(conn, s) for s in sites])
+    site = config.SITE if site is None else site
     shared = {}
     t0 = time.perf_counter()
 
@@ -210,33 +215,28 @@ def run_update(conn, hist_conn=None, source=None, sites=None):
     base = neocp.parse_neocp(raw)
     if not base:
         raise RuntimeError("NEOCP returned no parseable targets")
+    # The same objects, with the same astrometry, as the last complete cycle
+    # saw? Then MPC is asked for nothing that depends on them. Not the same
+    # bytes: MPC rewrites every line's position every few minutes (see
+    # list_fingerprint). Recorded only once this cycle has gone all the way
+    # through.
+    fingerprint = neocp.list_fingerprint(base)
+    quiet = fingerprint == db.get_meta(conn, "neocp_list_fingerprint")
     mark("fetch_list")
 
-    # Same parsed list every site below uses -- not a `source` test fixture,
-    # and only when the caller actually wants history recorded (see main()'s
-    # --no-history) -- fed straight to neocp_history's own database instead
-    # of it fetching an identical copy of this list itself.
+    # The same parsed list the analysis below uses -- not a `source` test
+    # fixture, and only when the caller actually wants history recorded (see
+    # main()'s --no-history) -- fed straight to neocp_history's own database
+    # instead of it fetching an identical copy of this list itself. Nothing
+    # can have left the board since a list of the same objects, so a quiet
+    # cycle does not ask MPC's archive about outcomes.
     if hist_conn is not None and source is None:
-        neocp_history.record_cycle(hist_conn, base)
+        neocp_history.record_cycle(hist_conn, base, resolve=not quiet)
     mark("history")
 
-    try:
-        orbits = neocp.parse_neocp_info(neocp.fetch_neocp_info())
-    except Exception as e:
-        logging.warning("neocp_info unavailable (%s); q/e filters inactive", e)
-        orbits = {}
+    orbits = _orbits(conn, quiet)
     mark("fetch_orbits")
-
-    # MPC's own variant-orbit scores: the main-belt call the sky map colours
-    # by, and a median H better than neocp.txt's. Beta, and a plain HTML
-    # table, so its absence degrades the colours to "unknown" and changes
-    # nothing else.
-    try:
-        classes = neocp.parse_neocp_classes(neocp.fetch_neocp_classes())
-    except Exception as e:
-        logging.warning("neocp class table unavailable (%s); distance "
-                        "colours will read unknown", e)
-        classes = {}
+    classes = _classes(conn, quiet)
     mark("fetch_classes")
 
     for t in base:
@@ -247,46 +247,78 @@ def run_update(conn, hist_conn=None, source=None, sites=None):
                       "sky_unc_sqdeg"):
             t[field] = c.get(field)
 
-    # One instant for the whole cycle, so two observatories analysing the
-    # same object are answering the same question rather than questions a
-    # few seconds apart.
+    # One instant for the whole cycle, so every stage below answers the same
+    # question rather than questions a few seconds apart.
     now = time.time()
 
-    results, everything_cached = [], {}
-    for site in sites:
-        # One observatory's failure must not take the others down with it.
-        # Without this, a partner site whose ephemeris fetch times out ends
-        # the cycle, and every other board -- including the one this
-        # deployment was built for -- silently stops updating behind it.
-        try:
-            result, cache = _run_site(conn, site, base, orbits, now)
-        except Exception as e:
-            logging.exception("site %s failed; other sites continue",
-                              site.obscode)
-            db.set_meta(conn, "last_update_ok", "0", site=site)
-            db.set_meta(conn, "last_error", str(e), site=site)
-            continue
-        results.append(result)
-        # The 80-column astrometry is the object's own and identical whoever
-        # fetched it -- but an object cheap-rejected at one site is only in
-        # another's cache, so scoring reads the union rather than any one.
-        for desig, entry in cache.items():
-            everything_cached.setdefault(desig, entry)
+    result, cache = _run_site(conn, site, base, orbits, now, quiet=quiet)
 
     t0 = time.perf_counter()
-    _score_new_objects(conn, everything_cached)
+    _score_new_objects(conn, cache)
     # After scoring, so the first run already has this cycle's new scores to
     # backfill rather than leaving them for the next one.
     _backfill_history_once(conn, hist_conn)
     mark("ds42")
 
+    db.set_meta(conn, "neocp_list_fingerprint", fingerprint)
+    result["quiet"] = quiet
     shared["total"] = round(
-        sum(shared.values()) + sum(r["timings"]["total"] for r in results), 1)
-    return shared, results
+        sum(shared.values()) + result["timings"]["total"], 1)
+    return shared, result
+
+
+def _orbits(conn, quiet):
+    """neocp_info's orbital parameters (q, e, i) for everything on NEOCP.
+
+    MPC fits these from each object's astrometry -- the same observations
+    whose count and arc neocp.txt lists, and whose arrival puts an "Updated"
+    note on the object's line there; a new or departed object changes the
+    list too. So while the list's fingerprint is unchanged (see
+    neocp.list_fingerprint) the table has nothing new to say, and the copy
+    kept from the last fetch stands in for it. A failure is not fatal (the
+    q/e filters go quiet), but MPC trouble is.
+    """
+    stored = db.get_meta(conn, "neocp_info_json")
+    if quiet and stored is not None:
+        return json.loads(stored)
+    try:
+        orbits = neocp.parse_neocp_info(neocp.fetch_neocp_info())
+    except mpchttp.MPCTrouble:
+        raise
+    except Exception as e:
+        logging.warning("neocp_info unavailable (%s); q/e filters inactive", e)
+        return {}
+    db.set_meta(conn, "neocp_info_json", json.dumps(orbits))
+    return orbits
+
+
+def _classes(conn, quiet):
+    """MPC's own variant-orbit scores: the main-belt call the sky map
+    colours by, and a median H better than neocp.txt's.
+
+    MPC recomputes the table hourly, so while the list is unchanged it is
+    asked for at most once an hour. Beta, and a plain HTML table, so its
+    absence degrades the colours to "unknown" and changes nothing else.
+    """
+    stored = db.get_meta(conn, "neocp_classes_json")
+    age = time.time() - float(db.get_meta(conn, "neocp_classes_ts", 0) or 0)
+    if quiet and stored is not None and age < config.NEOCP_CLASSES_MAX_AGE_S:
+        return json.loads(stored)
+    try:
+        classes = neocp.parse_neocp_classes(neocp.fetch_neocp_classes())
+    except mpchttp.MPCTrouble:
+        raise
+    except Exception as e:
+        logging.warning("neocp class table unavailable (%s); distance "
+                        "colours will read unknown", e)
+        return {}
+    db.set_meta(conn, "neocp_classes_json", json.dumps(classes))
+    db.set_meta(conn, "neocp_classes_ts", time.time())
+    return classes
 
 
 def _build_skyframes(conn, ordered, site, night):
-    """Precompute and store tonight's replay frames for one site.
+    """Precompute and store tonight's replay frames.
 
     The span is the observable night the board itself draws -- the same
     min(window_start_ts) to max(window_end_ts) over observable rows that
@@ -321,14 +353,68 @@ def _build_skyframes(conn, ordered, site, night):
     return True
 
 
-def _run_site(conn, site, base, orbits, now):
-    """One observatory's half of a cycle. Returns (result, its cache).
+def _fetch_object(t, site, now, gap_fill=True):
+    """Everything asked of MPC about one object, one request at a time:
+    its ephemeris, then the uncertainty offsets, its astrometry and the
+    gap-fill ephemeris. Returns (signature, payload) for the cache.
 
-    Each site works on its OWN copy of the target dicts: analyze() annotates
-    them in place with altitudes, windows, exposures and discard reasons,
-    every one of which is a statement about this site's sky rather than about
-    the object. Sharing one list between sites would have the last
-    observatory in the loop overwrite every earlier one's board.
+    `gap_fill` False leaves the last out and marks it due, for a later
+    cycle to catch up on (see _run_site); so does an ephemeris that failed,
+    since the same request without the altitude floor would fail too.
+    """
+    e = ephemeris.fetch(t["desig"], site=site)
+    # Every refetch reads the astrometry again: L01's own observations are
+    # how an object leaves the board, so this must never lag the list.
+    # One fetch serves both: the spread feeds the filter cascade, the
+    # points let the detail page draw the uncertainty map itself.
+    pts = ephemeris.offsets(e.offsets_url)
+    # One fetch of the astrometry serves the already-observed check, the
+    # discovering observatory, and -- since the records were being parsed
+    # and thrown away anyway -- the records themselves, which are what
+    # ds42 scores and the only copy we will ever have of them.
+    obs = ephemeris.observations(e.observations_url, site=site) or {}
+    payload = {
+        "lines": [r.line for r in e.rows],
+        "gap_fill_lines": None,
+        # When this was fetched, and how far forward it reaches. Together
+        # these are what let is_stale() notice an ephemeris that has run
+        # out of night without waiting for new astrometry to arrive.
+        "fetched_ts": now,
+        "last_row_ts": max((r.ts for r in e.rows), default=None),
+        "cache_schema": ephemeris.CACHE_SCHEMA,
+        "offsets_url": e.offsets_url,
+        "map_url": e.map_url,
+        "observations_url": e.observations_url,
+        "offsets": pts,
+        "scatteredness": ephemeris.spread(pts),
+        "observed_from_site": obs.get("observed_from_site"),
+        "discovery_code": obs.get("discovery_code"),
+        "obs_codes": obs.get("codes"),
+        # The raw 80-column astrometry. Kept because it is unrecoverable
+        # once MPC drops the object from NEOCP, and because it is ds42's
+        # input. ~0.8 KB per object, ~62 KB a night. See ds42.md.
+        "obs_records": obs.get("records"),
+        "error": e.error,
+    }
+    if gap_fill and not e.error:
+        # No altitude floor, scoped only to filling holes in the altitude
+        # plot -- see fetch_gap_fill's own docstring for why this is safe
+        # to loosen here without touching the normal fetch above.
+        payload["gap_fill_lines"] = [
+            r.line for r in ephemeris.fetch_gap_fill(t["desig"], site=site).rows]
+    elif not e.error:
+        payload["gap_fill_due"] = True
+    return ephemeris.signature(t), payload
+
+
+def _run_site(conn, site, base, orbits, now, quiet=False):
+    """L01's half of a cycle: ephemerides, analysis, ranking, the plan file
+    and the board. Returns (result, the ephemeris cache).
+
+    Works on its OWN copy of the target dicts: analyze() annotates them in
+    place with altitudes, windows, exposures and discard reasons, every one
+    of which is a statement about L01's sky rather than about the object, and
+    the caller's list stays the plain NEOCP parse.
     """
     timings = {}
     t0 = time.perf_counter()
@@ -340,16 +426,12 @@ def _run_site(conn, site, base, orbits, now):
 
     targets = [dict(t) for t in base]
 
-    # Archive the outgoing night the moment this site's label rolls over,
-    # before anything below overwrites it. targets/observer_state/
-    # ephemeris_cache still hold last cycle's (i.e. the night that just
-    # ended) state at this point -- this cycle's replace_targets/prune_cache
-    # haven't run yet, and after they do there is no other record of where a
-    # resolved-and-removed object actually was.
-    #
-    # Per site because the label is: a site four timezones away rolls over at
-    # a different moment, and reading a shared "night" would archive one
-    # observatory's evening into another's morning.
+    # Archive the outgoing night the moment the night label rolls over,
+    # before anything below overwrites it. targets/ephemeris_cache still hold
+    # last cycle's (i.e. the night that just ended) state at this point --
+    # this cycle's replace_targets/prune_cache haven't run yet, and after they
+    # do there is no other record of where a resolved-and-removed object
+    # actually was.
     outgoing_night = db.get_meta(conn, "night", site=site)
     incoming_night = pipeline.night_label(time.time(), site)
     if outgoing_night and outgoing_night != incoming_night:
@@ -371,66 +453,54 @@ def _run_site(conn, site, base, orbits, now):
         t["cheap_reject"] = cheap_reject(t, site)
 
     cache = db.load_cache(conn, site)
+    # Nothing cached at all: a new deployment, or the published copy after
+    # GitHub evicted its cache. Every candidate is due, so this cycle asks
+    # for no gap-fill ephemerides at all (they only patch holes in a target
+    # page's altitude plot -- about a quarter of a cold start's requests).
+    cold = not cache
     candidates = [t for t in targets if not t["cheap_reject"]]
 
     stale = [t for t in candidates if needs_refetch(cache.get(t["desig"]), t, now)]
-    fresh = ephemeris.fetch_many((t["desig"] for t in stale), site=site)
+    # Gap-fills are capped per cycle, so a burst of refetches never asks for
+    # everything at once: the first few refetched objects get theirs now,
+    # the rest are marked due and caught up a few at a time later -- only
+    # in a cycle whose list changed, so a quiet cycle stays one request.
+    budget = 0 if cold else config.GAP_FILL_BACKLOG_PER_CYCLE
+    stale_desigs = {t["desig"] for t in stale}
+    backlog = [] if quiet else [
+        t["desig"] for t in candidates
+        if t["desig"] not in stale_desigs and t["desig"] in cache
+        and cache[t["desig"]][1].get("gap_fill_due")
+    ][:max(0, budget - len(stale))]
+
+    # Strictly one request at a time, with mpchttp's pause between them.
+    # Each object is kept the moment it is complete, so a cycle stopped by
+    # MPC trouble -- or killed -- never has to ask for it again.
+    def keep(desig, entry):
+        db.save_cache(conn, {desig: entry}, site)
+        cache[desig] = entry
+
+    # Objects not reached within the budget stay due, and the next cycle
+    # starts with them -- quiet or not, since they have no current entry.
+    deadline = mpchttp.clock() + config.MPC_FETCH_BUDGET_S
+    deferred = 0
+    for i, t in enumerate(stale):
+        if mpchttp.clock() >= deadline:
+            deferred = len(stale) - i
+            backlog = []
+            logging.warning("fetch budget of %d s spent: %d of %d objects "
+                            "left for the next cycle",
+                            config.MPC_FETCH_BUDGET_S, deferred, len(stale))
+            break
+        keep(t["desig"], _fetch_object(t, site, now, gap_fill=i < budget))
     mark("fetch_ephemerides")
-
-    # Auxiliary pages, only for objects we just refetched. Three more
-    # requests each, so they run through the same bounded pool -- done
-    # sequentially a cold start spends over a minute here.
-    def _aux(t):
-        e = fresh.get(t["desig"])
-        if e is None:
-            return None
-        # One fetch serves both: the spread feeds the filter cascade, the
-        # points let the detail page draw the uncertainty map itself.
-        pts = ephemeris.offsets(e.offsets_url)
-        # One fetch of the astrometry serves the already-observed check, the
-        # discovering observatory, and -- since the records were being parsed
-        # and thrown away anyway -- the records themselves, which are what
-        # ds42 scores and the only copy we will ever have of them.
-        obs = ephemeris.observations(e.observations_url, site=site) or {}
-        # No altitude floor, scoped only to filling holes in the altitude
-        # plot -- see fetch_gap_fill's own docstring for why this is safe
-        # to loosen here without touching the normal fetch above.
-        gap_fill = ephemeris.fetch_gap_fill(t["desig"], site=site)
-        return t["desig"], (ephemeris.signature(t), {
-            "lines": [r.line for r in e.rows],
-            "gap_fill_lines": [r.line for r in gap_fill.rows],
-            # When this was fetched, and how far forward it reaches. Together
-            # these are what let is_stale() notice an ephemeris that has run
-            # out of night without waiting for new astrometry to arrive.
-            "fetched_ts": now,
-            "last_row_ts": max((r.ts for r in e.rows), default=None),
-            "cache_schema": ephemeris.CACHE_SCHEMA,
-            "offsets_url": e.offsets_url,
-            "map_url": e.map_url,
-            "observations_url": e.observations_url,
-            "offsets": pts,
-            "scatteredness": ephemeris.spread(pts),
-            "observed_from_site": obs.get("observed_from_site"),
-            "discovery_code": obs.get("discovery_code"),
-            "obs_codes": obs.get("codes"),
-            # The raw 80-column astrometry. Kept because it is unrecoverable
-            # once MPC drops the object from NEOCP, and because it is ds42's
-            # input. ~0.8 KB per object, ~62 KB a night. See ds42.md.
-            "obs_records": obs.get("records"),
-            "error": e.error,
-        })
-
-    new_cache = {}
-    if stale:
-        with ThreadPoolExecutor(max_workers=config.EPHEMERIS_WORKERS) as pool:
-            for res in pool.map(_aux, stale):
-                if res:
-                    new_cache[res[0]] = res[1]
+    for d in backlog:
+        sig, payload = cache[d]
+        rows = ephemeris.fetch_gap_fill(d, site=site).rows
+        payload = dict(payload, gap_fill_lines=[r.line for r in rows])
+        payload.pop("gap_fill_due", None)
+        keep(d, (sig, payload))
     mark("fetch_aux")
-
-    if new_cache:
-        db.save_cache(conn, new_cache, site)
-    cache.update(new_cache)
 
     for t in targets:
         if t["cheap_reject"]:
@@ -483,7 +553,7 @@ def _run_site(conn, site, base, orbits, now):
     night = pipeline.night_label(now, site)
     plan_path = None
     if config.WRITE_NIGHTLY_PLAN:
-        plan_path = output.write_plan(ordered, night, site=site)
+        plan_path = output.write_plan(ordered, night)
     mark("plan")
 
     n = db.replace_targets(conn, ordered, site)
@@ -524,7 +594,118 @@ def _run_site(conn, site, base, orbits, now):
         db.set_meta(conn, "plan_path", plan_path, site=site)
 
     return ({"site": site, "timings": timings, "n": n, "n_obs": n_obs,
-             "n_fetched": len(stale), "mismatches": mismatches}, cache)
+             "n_fetched": len(stale) - deferred, "n_deferred": deferred,
+             "n_gap_fill": len(backlog),
+             "cold": cold, "mismatches": mismatches}, cache)
+
+
+# --- The cycle as a process, and what its exit code means -------------------
+#
+#   0   EXIT_OK           a clean cycle; the database is the board.
+#   75  EXIT_MPC_TROUBLE  MPC answered 429 or 5xx, or did not answer, and the
+#                         cycle stopped -- or a backoff from an earlier such
+#                         cycle is still running and no request was made at
+#                         all. The database is consistent (every write is a
+#                         transaction) and carries the backoff, so it must be
+#                         kept; the board in it is not this cycle's.
+#   anything else         a crash. Nothing about the database is promised.
+#
+# The GitHub workflow keeps (caches) the data after 0 and 75, publishes only
+# after 0, and after anything else keeps neither.
+EXIT_OK = 0
+EXIT_MPC_TROUBLE = 75     # EX_TEMPFAIL
+
+
+def backoff_left(conn, now=None):
+    """Seconds until MPC may be asked anything again; 0 if it may now."""
+    now = time.time() if now is None else now
+    until = float(db.get_meta(conn, "mpc_backoff_until", 0) or 0)
+    return max(0.0, until - now)
+
+
+def record_trouble(conn, trouble, now=None):
+    """Start, or lengthen, the backoff after MPC trouble. Returns its end.
+
+    30 minutes the first time, doubling while the trouble repeats, up to 4
+    hours; longer if MPC's own Retry-After asks for longer.
+    """
+    now = time.time() if now is None else now
+    prev = float(db.get_meta(conn, "mpc_backoff_s", 0) or 0)
+    length = (min(config.MPC_BACKOFF_MAX_S, prev * 2) if prev
+              else config.MPC_BACKOFF_START_S)
+    until = now + max(length, trouble.retry_after_s or 0)
+    db.set_meta(conn, "mpc_backoff_s", length)
+    db.set_meta(conn, "mpc_backoff_until", until)
+    return until
+
+
+def clear_backoff(conn):
+    """A clean cycle: the next trouble starts the backoff from 30 minutes."""
+    if db.get_meta(conn, "mpc_backoff_s") not in (None, "0"):
+        db.set_meta(conn, "mpc_backoff_s", 0)
+        db.set_meta(conn, "mpc_backoff_until", 0)
+
+
+def _utc(ts):
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts))
+
+
+def run_cycle(conn, hist_conn=None, source=None, now=None):
+    """One cycle as main() and the workflow see it. Returns the exit code.
+
+    Inside a backoff it makes no request at all. MPC trouble stops the cycle
+    where it happened -- no retry -- and starts or lengthens the backoff.
+    Any other failure is raised for main() to record.
+    """
+    now = time.time() if now is None else now
+    left = backoff_left(conn, now)
+    if left > 0 and source is None:
+        logging.warning(
+            "MPC backoff: no request to MPC until %s (%.0f min from now) "
+            "after earlier trouble; this cycle makes none and publishes "
+            "nothing", _utc(now + left), left / 60)
+        return EXIT_MPC_TROUBLE
+
+    mpchttp.reset()
+    try:
+        shared, r = run_update(conn, hist_conn, source)
+        if mpchttp.trouble():
+            # Caught and swallowed somewhere it should not have been; the
+            # helper refused every request after it, so treat it the same.
+            raise mpchttp.MPCTrouble(mpchttp.trouble())
+    except mpchttp.MPCTrouble as e:
+        until = record_trouble(conn, e, now)
+        db.set_meta(conn, "last_update_ok", "0", site=config.SITE)
+        db.set_meta(conn, "last_error",
+                    f"MPC trouble ({e.reason}); no request until "
+                    f"{_utc(until)}", site=config.SITE)
+        logging.error(
+            "MPC trouble after %d request(s): %s. Cycle stopped, no retry; "
+            "no request to MPC until %s (%.0f min)", mpchttp.requests_made,
+            e.reason, _utc(until), (until - now) / 60)
+        return EXIT_MPC_TROUBLE
+    clear_backoff(conn)
+
+    t = r["timings"]
+    logging.info(
+        "%s: %d targets, %d observable, %d ephemerides fetched (%d left "
+        "for the next cycle), %d gap-fills caught up, %d crosscheck "
+        "mismatches, %.1f s "
+        "(list %.0f, history %.0f, orbits %.0f, archive %.0f, "
+        "eph %.0f, aux %.0f, analyze %.0f, xcheck %.0f, rank %.0f, "
+        "plan %.0f, db %.0f, ds42 %.0f ms)",
+        r["site"].obscode, r["n"], r["n_obs"], r["n_fetched"],
+        r["n_deferred"], r["n_gap_fill"], r["mismatches"],
+        shared["total"] / 1000,
+        shared["fetch_list"], shared["history"],
+        shared["fetch_orbits"], t["archive"], t["fetch_ephemerides"],
+        t["fetch_aux"], t["analyze"], t["crosscheck"], t["rank"],
+        t["plan"], t["database"], shared["ds42"])
+    logging.info("MPC requests this cycle: %d (%s)", mpchttp.requests_made,
+                 "cold start" if r["cold"] else
+                 "NEOCP list unchanged" if r["quiet"] else
+                 "NEOCP list changed")
+    return EXIT_OK
 
 
 def main():
@@ -545,39 +726,17 @@ def main():
 
     while True:
         try:
-            shared, results = run_update(conn, hist_conn, args.source)
-            logging.info(
-                "shared %.1f s over %d site(s) "
-                "(list %.0f, history %.0f, orbits %.0f, ds42 %.0f ms)",
-                shared["total"] / 1000, len(results),
-                shared["fetch_list"], shared["history"],
-                shared["fetch_orbits"], shared["ds42"])
-            for r in results:
-                t = r["timings"]
-                logging.info(
-                    "%s: %d targets, %d observable, %d ephemerides fetched, "
-                    "%d crosscheck mismatches, %.1f s "
-                    "(archive %.0f, eph %.0f, aux %.0f, analyze %.0f, "
-                    "xcheck %.0f, rank %.0f, plan %.0f, db %.0f ms)",
-                    r["site"].obscode, r["n"], r["n_obs"], r["n_fetched"],
-                    r["mismatches"], t["total"] / 1000,
-                    t["archive"], t["fetch_ephemerides"], t["fetch_aux"],
-                    t["analyze"], t["crosscheck"], t["rank"], t["plan"],
-                    t["database"])
+            code = run_cycle(conn, hist_conn, args.source)
         except Exception as e:
-            # A failure out here is shared -- NEOCP itself, or the parse --
-            # so it is every site's failure, not one site's. A single site's
-            # own failure is caught inside run_update and recorded against
-            # that site alone.
+            # Recorded against L01's last cycle, which is what /status and
+            # the board's "Last update" read.
             logging.exception("update failed: %s", e)
-            for site in registry.all_sites(conn).values():
-                db.set_meta(conn, "last_update_ok", "0", site=site)
-                db.set_meta(conn, "last_error", str(e), site=site)
-            if not args.loop:
-                return 1
+            db.set_meta(conn, "last_update_ok", "0", site=config.SITE)
+            db.set_meta(conn, "last_error", str(e), site=config.SITE)
+            code = 1
 
         if not args.loop:
-            return 0
+            return code
         time.sleep(config.UPDATE_INTERVAL_S)
 
 

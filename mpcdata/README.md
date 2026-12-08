@@ -5,7 +5,7 @@ into something a person can read.
 
 | File | Source | What it gives |
 |---|---|---|
-| `ObsCodes.htm` | Minor Planet Center | code → observatory name and parallax constants |
+| `ObsCodes.htm` | Minor Planet Center | code → observatory name (the board reads only the name; L01's own parallax constants are in `config.SITE`) |
 | `details.txt` | Project Pluto, distributed with Find_Orb | code → observers, measurers, telescope |
 
 Both are checked in deliberately. `details.txt` has no live source — it is

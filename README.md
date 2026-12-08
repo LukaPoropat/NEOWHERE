@@ -1,8 +1,8 @@
-# visnjan_whichneo
+# NEOWHERE
 
 NEOCP follow-up planner for **L01 — Tičan Station, Višnjan Observatory**.
 
-Pulls the MPC NEO Confirmation Page every 5 minutes, applies the observatory's
+Pulls the MPC NEO Confirmation Page every 10 minutes, applies the observatory's
 filter cascade, and produces a **time-ordered observing sequence** for the
 night — served as a web page and written as a plain-text plan file.
 
@@ -18,7 +18,7 @@ pip install -r requirements.txt
 
 python3 update_neocp.py     # one update cycle
 python3 app.py              # http://localhost:8080
-python3 selftest.py         # 50 verification checks
+python3 selftest.py         # the verification suite
 ```
 
 Port 8080, not 5000 — macOS runs AirPlay Receiver on 5000 and it answers with
@@ -98,7 +98,7 @@ Exposure time uses the observatory's own rule, recovered from the legacy code:
 
 ## Verification
 
-`selftest.py` runs over a thousand checks. Three matter most:
+`selftest.py` runs over seven hundred checks. Three matter most:
 
 - **Analytic vs astropy** — the fast path used for observing windows is
   cross-validated against astropy's full transform, and agrees to under an
@@ -118,9 +118,7 @@ format surfaces as a visible mismatch rather than quietly wrong pointing.
 
 Sky-map markers use MPC's uncertainty-map palette — red within 0.01 AU,
 orange to 0.05, green beyond, dark blue for a main-belt orbit — so a dot here
-means what the same colour means on MPC's map. Done is white, deliberately
-off that scale: green now carries MPC's meaning and cannot also mean "this
-observer has shot it".
+means what the same colour means on MPC's map.
 
 **The main-belt call is MPC's**, read from the variant-orbit table at
 `minorplanetcenter.net/mpcops/neocp/neocp_plots/info/`. Their uncertainty-map
@@ -177,6 +175,11 @@ are re-requested only when new observations change the solution. Objects
 rejected by the cheap list-level filters never trigger a per-object request at
 all.
 
+The cold and typical figures above, and the comparison below, were measured
+with four concurrent workers. Since December 2026 every request to MPC goes
+one at a time with a pause between them (`mpchttp.py`), so a cold cycle is
+slower on purpose; see "Load on MPC" under Publishing.
+
 ### Against the legacy planner
 
 Benchmarked as request patterns on identical client code — `planets-new.py`
@@ -205,51 +208,37 @@ which is what correctness requires, costs it 218 s and costs us about 2.
 
 | File | Role |
 |---|---|
-| `sites.py` | The `Site` type, and loading sites from `sites/*.toml`. |
-| `siteconf.py` | Settings edited on the web, layered over a site's file. |
-| `registry.py` | Every observatory served: the files plus the signed-up ones. |
-| `sites/` | One TOML file per observatory. `L01.toml` is Višnjan, and its TBDs. |
-| `config.py` | The deployment: MPC endpoints, storage, mail, accounts, ds42. |
+| `config.py` | The deployment (MPC endpoints, storage, ds42) and the observatory: `config.SITE` holds L01's name, position, telescope, dome mask, keep-out wedge, filters and exposure table, with their TBDs. |
 | `neocp.py` | NEOCP list + `neocp_info` orbital parameters. |
 | `ephemeris.py` | Per-object MPC ephemeris, scatteredness, observation history. |
 | `pipeline.py` | Night model, filter cascade, row selection, cross-check. |
 | `ranking.py` | Chronological ordering; intrinsic score. |
 | `output.py` | Nightly plan file in the legacy format. |
 | `observability.py` | Independent astropy calculations. |
-| `db.py` | SQLite: targets, observer state, ephemeris cache. Per-site tables carry `site_id`; ds42 scores and the history are shared. |
-| `update_neocp.py` | The 5-minute cycle, with per-stage timing. |
-| `app.py` | Flask website. |
-| `auth.py` | Accounts: argon2id passwords, sessions, CSRF. |
-| `mailer.py` | Outgoing mail. Password resets, nothing else. |
-| `manage.py` | Account administration from the shell. |
+| `db.py` | SQLite: targets, ephemeris cache, night archive, ds42 scores. |
+| `update_neocp.py` | The 10-minute cycle, with per-stage timing. |
+| `mpchttp.py` | Every request to MPC: one at a time, a pause between, a backoff on trouble. |
+| `app.py` | Flask website. Read-only. |
+| `export_static.py` | Writes the website as static files for GitHub Pages. |
+| `nightwindow.py` | When the published board updates: from 4 h before nightfall until dawn. Standard library only. |
+| `manage.py` | Imports the banked ds42 run archive (`histimport`, `ds42import`). |
 
-Observer state (`observed` / `hidden`) lives in its own table the updater never
-touches, so marking a target observed survives a refresh.
+## One observatory, read-only
 
-## Accounts
+The board is L01's and nobody else's. Its name, position, telescope and every
+limit live in one place, `config.SITE` in `config.py`; changing a limit means
+editing that file and restarting, which is deliberate for a setting that
+decides where a telescope points.
 
-Anyone can read the board. Changing it — mark done, hide — needs an account,
-and sign-up is self-service at `/register`.
+There are no accounts, no sign-in and no per-visitor state. Every page only
+reads, nothing a visitor does is stored, and the board sets no cookies. The
+plan file is built from `targets` alone.
 
-**Observer state is per account.** What you have marked done is your record of
-your night, not a fact about the target: two people working the same list do
-not overwrite each other, and one person clearing their queue does not clear
-anybody else's. The cost is that the same object could be integrated twice by
-two observers who cannot see each other, so every row also carries a `done by
-<name>` marker when another account has already shot it.
-
-The nightly plan file is built from `targets` alone and never consults
-observer state. The plan is the observatory's, not one observer's.
-
-Forgotten passwords reset by email at `/forgot`, for accounts that gave one.
-The link is signed rather than stored — it carries a fingerprint of the
-account's current password hash, so using it makes it useless — and the form
-answers identically whether or not the account exists, so it cannot be used to
-find out who has one. Without an email on file the recovery path is still
-`manage.py passwd` on epyc.
-
-See `deploy/EPYC.md` for the deployment details — the `WHICHNEO_HTTPS` flag,
-`data/secret_key`, `data/smtp_password`, and retiring the old shared password.
+Earlier versions had accounts (per-observer done/hide marks, password resets
+by email) and an observatory switcher. Both are gone. A database created
+before then still holds their tables — `users`, `observer_state`, `sites`,
+`site_members`, `site_settings` — and they are left exactly as they were:
+nothing creates, reads, migrates or drops them, and no route can reach them.
 
 ## Keeping a copy of the plan on disk
 
@@ -258,7 +247,7 @@ control room is a *different* machine, something has to copy it there, and the
 most robust something is not a browser.
 
 **The recommended way — one scheduled line, no browser involved.** `/plan`
-serves the current plan as `text/plain` and is not behind a login, so:
+serves the current plan as `text/plain` to anyone who can reach the board, so:
 
 ```bash
 # Linux / macOS, crontab -e
@@ -311,8 +300,160 @@ the dome reads, each click makes a new numbered file, and browsers block
 repeated unattended downloads. That is why downloads happen on a click and
 never on a timer, and why the table above is not the recommended answer.
 
+## Publishing on GitHub Pages
+
+The board is also published as a static site at
+**https://lukaporopat.github.io/NEOWHERE/**, a project site on the same origin
+as the owner's site, whose nav links to it.
+
+**Live only.** Each run of `.github/workflows/publish.yml` picks up the
+previous run's working data, runs `update_neocp.py --no-history` once, writes
+the site with `export_static.py`, and deploys it. It records no NEOCP history
+and publishes none, commits nothing, and needs no secrets.
+
+The working data is only the board's own database (`data/targets.db`) and
+tonight's plan, carried in the Actions cache under a new key each run. Its
+purpose is to keep the load on MPC low (below), and it also carries the MPC
+backoff from one run to the next. GitHub evicts cache entries unused for 7
+days; after a miss, one cycle starts from empty.
+
+The cycle's exit code decides what happens next:
+
+| Exit | Meaning | Data kept | Published |
+|---|---|---|---|
+| 0 | a clean cycle | yes | yes |
+| 75 | MPC answered 429 or 5xx, or did not answer, and the cycle stopped; or an earlier backoff is still running and nothing was asked | yes, because it holds the backoff | no |
+| anything else, or killed | a crash | no | no |
+
+When nothing is published the last deploy stays up, and the run ends green
+with an annotation rather than a failure e-mail every ten minutes.
+
+**Only around the night.** Updates run from 4 h before nightfall until dawn
+at L01. "Night" is the board's own definition: the Sun below `sun_alt_max`
+(−15°). In December that is about 12:50 to 05:05 UTC, and in June about 16:55
+to 01:20 UTC.
+
+- The schedule runs every ten minutes (`*/10`) in the UTC hours a window can
+  ever reach, `0-5,12-23`. Run `python nightwindow.py --cron-hours` to derive
+  them, and the selftest checks that the cron line still covers every
+  window.
+- A first job, `gate`, runs `nightwindow.py` on the runner's own Python
+  before anything is installed. Outside the window, the run ends there,
+  successfully: no request goes to MPC and nothing is deployed. The night's
+  last snapshot stays up all day.
+- A push to `main` and a manual run with **force** ticked skip the gate.
+- The published board's note says when updates stop and when they start
+  again, in local time.
+
+**Keeping the schedule alive.** GitHub disables a scheduled workflow after 60
+days without repository activity, and this one commits nothing. So a separate
+weekly cron entry (`0 12 * * 1`) runs only the `keepalive` job; the
+ten-minute line also fires at 12:00 on Mondays, as a separate run that goes
+through the gate as usual. The keep-alive calls the REST endpoint that
+enables `publish.yml`, with `actions: write` on that job alone. If the workflow is disabled anyway, a push or **Enable workflow** on the
+Actions tab starts it again.
+
+**Load on MPC.** NEOWHERE must never be a client MPC has to throttle or
+block, so:
+
+- Every request goes through `mpchttp.py`. Requests go one at a time, with at
+  least `MPC_MIN_GAP_S` (1 s) from the end of one to the start of the next,
+  across all of MPC's hosts. Only `ALLOWED_HOSTS` can be reached, and the
+  User-Agent names NEOWHERE and L01.
+- **Quiet cycles.** A cycle first fetches the NEOCP list alone. If no object
+  has new astrometry, and none has arrived or left, it asks MPC for nothing
+  else. It still recomputes and writes everything local. Two things run on
+  their own clocks regardless: the variant-orbit table at most hourly, and an
+  ephemeris that no longer covers tonight.
+  - "No change" is judged by each object's designation, score, discovery
+    date, note, count, arc and H (`neocp.list_fingerprint`), not by the
+    file's bytes.
+  - MPC rewrites every line's position, magnitude and days-unseen whenever
+    it regenerates the file. On 8 December 2026 no line of 69 was
+    byte-identical ten minutes later.
+- **Changed cycles.** Any change brings `neocp_info` and the class table. A
+  changed object gets its ephemeris, offsets, astrometry and gap-fill. The
+  astrometry is how L01's own observations are noticed: the object is
+  dropped as ALREADY_OBSERVED on the first cycle after MPC posts them.
+- **Gap-fills.** These ephemerides only patch the altitude plot, so a cycle
+  asks for at most 5. A cold start asks for none, and the rest are caught up
+  in later changed cycles.
+- **Fetch budget.** A cycle stops starting new objects after
+  `MPC_FETCH_BUDGET_S` (300 s) and leaves the rest to the next one. Without
+  it, a timeout could kill a long cold cycle before its data is kept, and
+  every later cycle would start cold again.
+- **Trouble.** A 429, any 5xx, a timeout or a connection error stops the
+  cycle at that request, with no retry, and the run exits 75. Nothing is
+  asked of MPC for 30 minutes, doubling while the trouble repeats, up to 4
+  hours. A longer `Retry-After` from MPC wins. A clean cycle resets it.
+
+Measured on 8 December 2026, with 69 objects on NEOCP and 44 past the cheap
+filters:
+
+| Cycle | Requests | Time |
+|---|---|---|
+| Cold (empty data) | 128: list, 2 tables, 44 ephemerides, 44 astrometry, 37 offsets | 294 s |
+| List changed, no object changed | 3, plus 5 gap-fills caught up after the cold start | 21–25 s |
+| Each object with new astrometry | +4 | about 7 s |
+| Nothing new (replayed with the real lists) | 1, plus the class table once an hour | about 2 s |
+| Inside a backoff | 0 | — |
+
+At ten-minute runs that is 7 requests an hour while nothing changes. A
+December window (about 12:50–05:05 UTC) has about 97 runs, which makes about
+110 requests a night with nothing new and about 700 if every run had one
+changed object. A cold start costs about 130 requests once.
+
+**One-time setup.** In the repository's Settings → Pages → Build and
+deployment, set **Source** to **GitHub Actions**. The selftest runs
+separately, in `.github/workflows/selftest.yml`, on pushes and pull requests.
+
+**What the static copy leaves out.** A file host has no routes and ignores
+query strings, and every run starts with no history. So the published board
+leaves out:
+
+- sorting and range filters;
+- replay of past nights (tonight's precomputed replay still plays);
+- the History page, its `.csv` and charts, and archived-target pages, along
+  with every link to them;
+- the ds42 column, while nothing is scored (the runner has no ds42);
+- the first-seen time in `api/targets.json`.
+
+Everything else works as it does when served, and the pages fetch the newest
+files once a minute.
+
+**Running the export locally.** To see what the workflow will publish, run it
+in a copy whose `data/` and `plans/` are empty:
+
+```bash
+python update_neocp.py --no-history
+python export_static.py --out _site --base /NEOWHERE/
+```
+
+- Under Git Bash, prefix the export with `MSYS_NO_PATHCONV=1`. Otherwise Git
+  Bash turns `/NEOWHERE/` into a Windows path, and the exporter refuses it.
+- The export checks every internal link and fetch target against the files
+  it wrote. It fails rather than publishing a dead link.
+- `_site*` is gitignored.
+- To try it as Pages will serve it, serve a directory whose `NEOWHERE/` is
+  the export.
+
+The served board works under a prefix too, for example
+`waitress-serve --url-prefix=/NEOWHERE app:app`. Every URL in its pages and
+scripts comes from `url_for`, and it keeps its history.
+
 ## Known formatting difference
 
 Our plan file omits the trailing `Map/Offsets` text that appears on the legacy
 planner's ephemeris lines. That string is HTML link text scraped along with the
 row, not data. Everything else lines up column-for-column.
+
+## Origins and credits
+
+NEOWHERE continues [whichNEO](https://github.com/devanshi-s04/whichNEO), which
+was written by Devanshi Singh with vpashan, aricall and lemonsneeze
+(University of Washington), and mentored and co-authored by Luka Poropat
+(Višnjan Observatory). Luka Poropat maintains NEOWHERE from December 2026.
+
+Settings read from the environment are now named `NEOWHERE_*`. The old
+`WHICHNEO_*` names still work as a fallback, so an existing deployment keeps
+running; when both are set, `NEOWHERE_*` wins.

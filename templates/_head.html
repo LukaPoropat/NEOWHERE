@@ -1,0 +1,15 @@
+{# The <head> every page shares, after its own <title>.
+
+   NEOWHERE is published as a page of the owner's site, so it loads what that
+   site's pages load: the same Google Fonts link (byte for byte, so the
+   browser reuses it), the theme set before first paint by theme-init.js, and
+   the theme switch. Both scripts are files, never inline, so a CSP of
+   script-src 'self' needs no exception for them. #}
+<meta name="color-scheme" content="light">
+<script src="{{ url_for('static', filename='theme-init.js') }}"></script>
+<link rel="icon" href="{{ home_url }}assets/images/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@0,400..800;1,400..800&family=Poppins:wght@300;400;450;500;600;700&family=DM+Serif+Display&family=Inter:wght@400;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<script src="{{ url_for('static', filename='theme-switch.js') }}" defer></script>

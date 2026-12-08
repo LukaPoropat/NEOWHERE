@@ -23,7 +23,7 @@ submitting group, derived from the objects table above -- see that module
 for what "group" means and why it's a heuristic.
 
 update_neocp.py's own update cycle already fetches the NEOCP list every
-five minutes to build the live board; record_cycle() below lets it hand
+ten minutes to build the live board; record_cycle() below lets it hand
 that same parsed list straight to this database instead of this module
 fetching an identical copy of it again on its own schedule. That merged
 cycle is the normal way this data gets recorded now -- see run_update() in
@@ -42,18 +42,16 @@ import sys
 import time
 from datetime import datetime, timezone
 
-import requests
 from bs4 import BeautifulSoup
 
 import config
+import mpchttp
 import neocp
 import organization_stats
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(config.DATA_DIR, "neocp_history.db")
 PREVDES_URL = "https://www.minorplanetcenter.net/iau/NEO/ToConfirm_PrevDes.html"
-_UA = {"User-Agent": "visnjan_whichneo/0.2 "
-                     "(Visnjan Observatory L01 follow-up planning)"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS snapshots (
@@ -137,7 +135,7 @@ _ADDED_COLUMNS = [
 def ensure_db():
     con = sqlite3.connect(DB_PATH)
     # WAL for the same reason targets.db uses it: the updater writes a row per
-    # object every five minutes while the dashboard is being read, and the
+    # object every ten minutes while the dashboard is being read, and the
     # default rollback journal makes those two block each other. It also
     # matters for /history/download.db, which reads the file while a write
     # may be in flight.
@@ -233,7 +231,7 @@ def parse_prevdes(html):
 
 def fetch_prevdes_entries():
     """parse_prevdes() applied to a freshly fetched archive page."""
-    r = requests.get(PREVDES_URL, timeout=config.NEOCP_TIMEOUT_S, headers=_UA)
+    r = mpchttp.get(PREVDES_URL, timeout=config.NEOCP_TIMEOUT_S)
     r.raise_for_status()
     return parse_prevdes(r.text)
 
@@ -301,7 +299,7 @@ def apply_resolutions(con, resolutions, now, desigs=None):
     return n
 
 
-def record_cycle(con, rows, now=None):
+def record_cycle(con, rows, now=None, resolve=True):
     """Everything one poll used to do, given rows someone else already
     fetched and parsed: log the snapshot, resolve anything that has since
     left the board, and refresh the confirmation-rate CSV. This is what
@@ -310,7 +308,11 @@ def record_cycle(con, rows, now=None):
     list, which the two should never both be doing at once."""
     now = now or _now()
     record_snapshot(con, rows, now)
-    n_resolved = resolve_pending(con, now)
+    # update_neocp.py passes resolve=False when the list holds the same
+    # objects with the same astrometry as the last one: nothing has left the
+    # board, so MPC's archive is not asked. Anything still pending waits for
+    # the next cycle whose list did change.
+    n_resolved = resolve_pending(con, now) if resolve else 0
     # Cheap relative to the requests above -- pure SQL over what's already
     # on disk -- so just redone every cycle rather than tracked separately
     # for whether anything actually changed.
@@ -402,7 +404,7 @@ def poll_once():
     return result
 
 
-DEFAULT_INTERVAL_S = 300   # 5 min, matching update_neocp.py's own cadence
+DEFAULT_INTERVAL_S = config.UPDATE_INTERVAL_S   # update_neocp.py's own cadence
 LOG_PATH = os.path.join(config.DATA_DIR, "neocp_history.log")
 
 
@@ -429,6 +431,15 @@ def main():
             n_snap, n_res = poll_once()
             logging.info("logged %d snapshots, resolved %d objects -> %s",
                         n_snap, n_res, DB_PATH)
+        except mpchttp.MPCTrouble as e:
+            # MPC is struggling or refusing us: no retry, and a long pause.
+            logging.warning("MPC trouble (%s); not asking again for %d s",
+                            e, config.MPC_BACKOFF_START_S)
+            if not args.loop:
+                return 75
+            time.sleep(max(args.interval, config.MPC_BACKOFF_START_S))
+            mpchttp.reset()
+            continue
         except Exception as e:
             logging.exception("poll failed: %s", e)
             if not args.loop:

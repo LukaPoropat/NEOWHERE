@@ -14,24 +14,25 @@ stale data is worse than one that is visibly down.
 ## GitHub Pages will not work
 
 Worth stating plainly, since it comes up: Pages serves **static files only**.
-This app needs a live process to poll MPC every five minutes, and a server to
-accept "mark observed" and the manual priority controls. Neither is possible
-on Pages.
+This app needs a live process to poll MPC every ten minutes, and a server
+that redraws the sky map, the replay and the queue for the moment they are
+asked about. Neither is possible on Pages.
 
 There is a degraded fallback — a GitHub Actions cron that runs the updater and
-commits a rendered HTML page to Pages — but it loses every observer control,
-and Actions' scheduled runs are throttled and routinely delayed well past five
-minutes. Not recommended for something used during a live session.
+commits a rendered HTML page to Pages — but it loses the live map, the replay
+and the 20-second refresh, and Actions' scheduled runs are throttled and
+routinely delayed by several minutes. Not recommended for something used
+during a live session.
 
 ## Option A — Docker (most portable)
 
 ```bash
-docker build -t whichneo .
-docker run -d --name whichneo --restart unless-stopped \
+docker build -t neowhere .
+docker run -d --name neowhere --restart unless-stopped \
   -p 8080:8080 \
-  -v whichneo-data:/app/data \
-  -v whichneo-plans:/app/plans \
-  whichneo
+  -v neowhere-data:/app/data \
+  -v neowhere-plans:/app/plans \
+  neowhere
 ```
 
 Everything is pinned inside the image including `tzdata`, which the board
@@ -39,16 +40,17 @@ needs to render Višnjan local time. Has a healthcheck on `/status`.
 
 ## Option B — systemd on a Linux host
 
-Edit `WorkingDirectory` in both unit files, then:
+Replace `@APP_DIR@` (the `WorkingDirectory`) in both unit files with the
+absolute path of your checkout, then:
 
 ```bash
-sudo cp whichneo-*.service whichneo-*.timer /etc/systemd/system/
+sudo cp neowhere-*.service neowhere-*.timer /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now whichneo-update.timer
-sudo systemctl enable --now whichneo-web.service
+sudo systemctl enable --now neowhere-update.timer
+sudo systemctl enable --now neowhere-web.service
 
-systemctl list-timers whichneo-update.timer
-journalctl -u whichneo-update.service -f
+systemctl list-timers neowhere-update.timer
+journalctl -u neowhere-update.service -f
 ```
 
 ## Option C — the observatory's own machine
@@ -89,7 +91,7 @@ change.
 `waitress` should sit behind nginx or Caddy for TLS. Caddy is two lines:
 
 ```
-whichneo.example.org {
+neowhere.example.org {
     reverse_proxy 127.0.0.1:8080
 }
 ```

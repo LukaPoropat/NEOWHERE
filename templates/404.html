@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Not found &mdash; NEOWHERE</title>
+{% include "_head.html" %}
+</head>
+<body>
+{# Written by export_static.py as the published copy's 404.html, which
+   GitHub Pages serves for any missing path under it -- at any depth, which
+   is why every link here is root-absolute (url_for under the export's base)
+   and none is relative. The served board keeps its own plain 404s. #}
+{% include "_site_header.html" %}
+<div class="wrap" id="main">
+
+{% set page_heading %}Not <b>found</b>{% endset %}
+{% set page_subtitle %}{{ site.obscode }} &middot; {{ site.name }}{% endset %}
+{% set header_extra %}{% endset %}
+{% include "_header.html" %}
+
+<p class="note">
+  Nothing is published at this address. Objects leave MPC's NEO Confirmation
+  Page within days, and a target's page is here only while the object is on
+  the board.
+  <br><br>
+  <a href="{{ url_for('index') }}">Tonight's board</a>
+</p>
+
+{% include "_footer.html" %}
+</div>
+</body>
+</html>
