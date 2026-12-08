@@ -333,8 +333,9 @@ at L01. "Night" is the board's own definition: the Sun below `sun_alt_max`
 (−15°). In December that is about 12:50 to 05:05 UTC, and in June about 16:55
 to 01:20 UTC.
 
-- The schedule runs every ten minutes (`*/10`) in the UTC hours a window can
-  ever reach, `0-5,12-23`. Run `python nightwindow.py --cron-hours` to derive
+- The schedule runs every ten minutes, at :03, :13 and so on (`3-59/10`),
+  away from the top of the hour, when GitHub delays and drops scheduled
+  runs most. It covers the UTC hours a window can ever reach, `0-5,12-23`. Run `python nightwindow.py --cron-hours` to derive
   them, and the selftest checks that the cron line still covers every
   window.
 - A first job, `gate`, runs `nightwindow.py` on the runner's own Python
@@ -347,7 +348,7 @@ to 01:20 UTC.
 
 **Keeping the schedule alive.** GitHub disables a scheduled workflow after 60
 days without repository activity, and this one commits nothing. So a separate
-weekly cron entry (`0 12 * * 1`) runs only the `keepalive` job; the
+weekly cron entry (`17 12 * * 1`) runs only the `keepalive` job; the
 ten-minute line also fires at 12:00 on Mondays, as a separate run that goes
 through the gate as usual. The keep-alive calls the REST endpoint that
 enables `publish.yml`, with `actions: write` on that job alone. If the workflow is disabled anyway, a push or **Enable workflow** on the

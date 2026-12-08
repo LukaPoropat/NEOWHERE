@@ -4438,7 +4438,7 @@ def test_the_update_window():
     wf = open(os.path.join(here, ".github", "workflows", "publish.yml"),
               encoding="utf-8").read()
     crons = re.findall(r'^\s*- cron: "([^"]+)"', wf, re.M)
-    every10 = [c for c in crons if c.startswith("*/10 ")]
+    every10 = [c for c in crons if c.startswith("3-59/10 ")]
     check("publish.yml runs every ten minutes on one cron line",
           len(every10) == 1 and not any(c.startswith("*/5 ") for c in crons),
           crons)
@@ -4495,14 +4495,14 @@ def test_the_update_window():
                   ("python export_static.py", "actions/configure-pages@",
                    "actions/upload-pages-artifact@", "actions/deploy-pages@")))
     check("the ten-minute line's Monday-noon run still goes through the gate",
-          "if: github.event.schedule != '0 12 * * 1'" in wf
-          and "if: github.event.schedule == '0 12 * * 1'" in wf)
+          "if: github.event.schedule != '17 12 * * 1'" in wf
+          and "if: github.event.schedule == '17 12 * * 1'" in wf)
     check("its gate runs before anything is installed",
           wf.index("python3 nightwindow.py") < wf.index("pip install -r"))
     check("a push and a forced manual run bypass it",
           "github.event_name == 'push'" in wf and "inputs.force" in wf)
     check("the weekly keep-alive re-enables the workflow, on its own cron",
-          "0 12 * * 1" in crons and "actions/workflows/publish.yml/enable" in wf
+          "17 12 * * 1" in crons and "actions/workflows/publish.yml/enable" in wf
           and "actions: write" in wf)
 
     # Cheap: the standard library only, so it can run before pip install.

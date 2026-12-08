@@ -17,19 +17,20 @@ name: Publish the board
 
 on:
   schedule:
-    # Every ten minutes through the UTC hours an update window can ever
+    # Every ten minutes -- at :03, :13, ... rather than on the round ten
+    # minutes, because GitHub delays and drops scheduled runs most at the top
+    # of the hour -- through the UTC hours an update window can ever
     # reach at L01: `python nightwindow.py --cron-hours` over 2026-2035, with
     # a quarter of an hour's margin either side. Windows open between 12:51
     # (early December) and 16:55 UTC (late June), and close between 01:18
     # (mid June) and 05:15 UTC (early January). Cron runs in UTC, so summer
     # time changes nothing here. The gate job below decides each run to the
     # minute; selftest.py checks this line still covers every window.
-    - cron: "*/10 0-5,12-23 * * *"
+    - cron: "3-59/10 0-5,12-23 * * *"
     # The weekly keep-alive (job `keepalive`); told apart by
-    # github.event.schedule, so keep the two strings in step. At 12:00 on a
-    # Monday both lines fire, as two separate runs: this one only re-enables
-    # the workflow, the ten-minute one goes through the gate as usual.
-    - cron: "0 12 * * 1"
+    # github.event.schedule, so keep the strings in step. Minute 17 is not
+    # one of the ten-minute line's, so the two never fire together.
+    - cron: "17 12 * * 1"
   # A code change publishes at once, whatever the time.
   push:
     branches: [main]
@@ -50,8 +51,7 @@ jobs:
   gate:
     # Not on the weekly keep-alive tick: that run only re-enables the
     # workflow (job `keepalive`), and must not publish a Monday-noon board.
-    # The ten-minute line still fires at 12:00 on Mondays as its own event.
-    if: github.event.schedule != '0 12 * * 1'
+    if: github.event.schedule != '17 12 * * 1'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -196,7 +196,7 @@ jobs:
   # that only to Actions, not to the code. If the workflow is ever disabled
   # regardless, a push or "Enable workflow" on the Actions tab restarts it.
   keepalive:
-    if: github.event.schedule == '0 12 * * 1'
+    if: github.event.schedule == '17 12 * * 1'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
