@@ -1,6 +1,6 @@
 flask>=3.0
 requests>=2.28
-astropy>=6.0
+astropy>=8.0.3
 numpy>=1.24
 beautifulsoup4>=4.12
 lxml>=5.0
