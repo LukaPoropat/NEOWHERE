@@ -4,6 +4,6 @@ astropy>=6.0
 numpy>=1.24
 beautifulsoup4>=4.12
 lxml>=5.0
-waitress>=3.0
+waitress>=3.0.2
 # Needed on Windows (and slim images) for ZoneInfo("Europe/Zagreb").
 tzdata
