@@ -1913,6 +1913,76 @@ def test_skymap_marks():
           clear and not clear[0]["mask"], clear)
 
 
+def test_hostile_mpc_data_cannot_reach_the_page():
+    """The published board shares an origin with the owner's whole site, so
+    nothing scraped from MPC may arrive there as markup or as a live link."""
+    import mpchttp
+    good = ("C1JHP55  100 2026 09 04.9  21.8863 -14.6396 17.3 "
+            "Added Sept. 8.89 UT              3   0.01 18.5  3.975")
+    evil = good.replace("C1JHP55", '<img/src=x/onerror=alert(1)>')
+    quote = good.replace("C1JHP55", 'x"onmouseover="alert(1)')
+    rows = neocp.parse_neocp("\n".join([good, evil, quote]))
+    check("only well-formed designations survive parsing",
+          [r["desig"] for r in rows] == ["C1JHP55"], rows)
+
+    now = 1_760_000_000.0
+    track = [(now - 60, 180.0, 55.0), (now + 60, 180.0, 55.0)]
+    bad = '<b x="1">&'
+    marks = skymap.target_marks(
+        [{"desig": bad, "mask_flags": [], "vmag": 19.0, "score": 80}],
+        {bad: track}, now)
+    svg = skymap.dynamic_svg(marks)
+    check("the sky map escapes a designation wherever it writes one",
+          marks and bad not in svg and "&lt;b x=&quot;1&quot;&gt;&amp;" in svg)
+
+    link = ephemeris.mpc_link
+    check("scraped MPC links are upgraded to https",
+          link("http://cgi.minorplanetcenter.net/cgi-bin/x.cgi?Obj=A")
+          == "https://cgi.minorplanetcenter.net/cgi-bin/x.cgi?Obj=A")
+    check("and anything not on MPC is dropped",
+          link("javascript:alert(1)") is None
+          and link("https://evil.example/x") is None
+          and link(" JavaScript:alert(1)") is None and link(None) is None)
+    check("no plain-http host may be fetched",
+          not any(h.startswith("http://") for h in config.ALLOWED_HOSTS))
+
+    class _R:
+        status_code, headers, content = 200, {}, b"ok"
+        url = "https://evil.example/landing"
+    saved = (mpchttp._send, mpchttp._tripped, mpchttp._last_end)
+    mpchttp._send = lambda *a, **k: _R()
+    mpchttp._tripped = mpchttp._last_end = None
+    try:
+        try:
+            mpchttp.get(config.NEOCP_URL)
+            off = False
+        except mpchttp.MPCTrouble:
+            off = True
+        check("a redirect off MPC is refused", off)
+        mpchttp._tripped = mpchttp._last_end = None
+        _R.url = config.NEOCP_URL
+        _R.content = b"x" * (mpchttp.MAX_RESPONSE_BYTES + 1)
+        try:
+            mpchttp.get(config.NEOCP_URL)
+            big = False
+        except mpchttp.MPCTrouble:
+            big = True
+        check("an oversized response is refused", big)
+    finally:
+        mpchttp._send, mpchttp._tripped, mpchttp._last_end = saved
+
+    import app as appmod
+    with appmod.app.test_request_context():
+        r = appmod._plain("Unknown target <script>", 404)
+    check("error pages that echo the request are plain text",
+          r.mimetype == "text/plain" and r.status_code == 404)
+    src = open(appmod.__file__, encoding="utf-8").read()
+    check("the local server listens on this machine only by default",
+          'config.env("HOST", "127.0.0.1")' in src)
+    check("no route hands out the plan's path on disk",
+          src.count('st.pop("plan_path", None)') >= 2)
+
+
 def test_interpolate_clamps_to_the_right_end():
     """Past the end of a track, clamp to the LAST sample, not the first.
 
@@ -5136,6 +5206,7 @@ def main():
     for fn in (test_the_plan_can_be_saved_from_any_browser,
                test_site, test_horizon_mask, test_analytic_matches_astropy,
                test_neocp_list_parse, test_neocp_info_column_collision,
+               test_hostile_mpc_data_cannot_reach_the_page,
                test_ephemeris_row, test_ephemeris_azimuth_convention,
                test_exposure_rule, test_night_bounds, test_chronological_sort,
                test_upcoming_cards_look_forward, test_cache_signature_ignores_the_clock,

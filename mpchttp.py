@@ -47,6 +47,9 @@ class MPCTrouble(Exception):
         self.retry_after_s = retry_after_s
 
 
+# No MPC page we read comes near this; anything bigger is not what we asked for.
+MAX_RESPONSE_BYTES = 20 * 1024 * 1024
+
 _lock = threading.Lock()
 _last_end = None
 _tripped = None
@@ -118,6 +121,13 @@ def request(method, url, timeout=None, **kw):
             raise MPCTrouble(_tripped) from e
         finally:
             _last_end = clock()
+        final = getattr(r, "url", url) or url
+        if not str(final).startswith(config.ALLOWED_HOSTS):
+            _tripped = f"redirected off MPC to {final}"
+            raise MPCTrouble(_tripped)
+        if len(getattr(r, "content", b"") or b"") > MAX_RESPONSE_BYTES:
+            _tripped = f"oversized response from {url}"
+            raise MPCTrouble(_tripped)
         if r.status_code == 429 or r.status_code >= 500:
             _tripped = f"HTTP {r.status_code} from {url}"
             raise MPCTrouble(_tripped,

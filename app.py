@@ -674,7 +674,7 @@ def skymap_svg():
         if night:
             archived = db.load_archived_night(conn, night, SITE)
             if archived is None:
-                return f"No archive for night {night}", 404
+                return _plain(f"No archive for night {night}", 404)
             # An archived night knows its own bounds, so scrub against those
             # rather than against "near enough to now" -- tighter for a recent
             # night, and the only thing that keeps a year-old one scrubbable
@@ -814,6 +814,11 @@ def status_json():
         conn.close()
 
 
+def _plain(text, code):
+    """An error message that echoes the request, as text, never as HTML."""
+    return Response(text, status=code, mimetype="text/plain")
+
+
 @app.route("/api/targets")
 def api_targets():
     conn = get_conn()
@@ -826,7 +831,9 @@ def api_targets():
                 # database, so this would be the run's own time, not when
                 # the object was first seen.
                 r.pop("first_seen_utc", None)
-        return jsonify({"status": status(conn), "targets": rows})
+        st = status(conn)
+        st.pop("plan_path", None)  # a local disk path; see /status
+        return jsonify({"status": st, "targets": rows})
     finally:
         conn.close()
 
@@ -899,7 +906,7 @@ def target_detail(desig):
                 if r["desig"] == desig]
         if not rows and static_export():
             # The published board has no history, so nothing to fall back on.
-            return f"Unknown target {desig}", 404
+            return _plain(f"Unknown target {desig}", 404)
         if not rows:
             # Gone from the live board -- update_neocp.py rewrites `targets`
             # to just the current NEOCP list every cycle, so a resolved
@@ -914,7 +921,7 @@ def target_detail(desig):
             finally:
                 hconn.close()
             if not obj:
-                return f"Unknown target {desig}", 404
+                return _plain(f"Unknown target {desig}", 404)
             hist_charts = history_charts(hist_rows)
             return render_template(
                 "target_archived.html", obj=obj,
@@ -1124,5 +1131,5 @@ def history_download_csv():
 if __name__ == "__main__":
     # Default 8080, not 5000: on macOS port 5000 is held by AirPlay Receiver,
     # which answers with a confusing 403 instead of refusing the connection.
-    app.run(host=config.env("HOST", "0.0.0.0"),
+    app.run(host=config.env("HOST", "127.0.0.1"),
             port=int(config.env("PORT", "8080")), debug=False)

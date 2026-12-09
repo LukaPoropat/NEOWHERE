@@ -106,7 +106,6 @@ EPHEMERIS_REFETCH_BACKOFF_S = 1800
 ALLOWED_HOSTS = (
     "https://www.minorplanetcenter.net/",
     "https://cgi.minorplanetcenter.net/",
-    "http://cgi.minorplanetcenter.net/",
     "https://minorplanetcenter.net/",
 )
 

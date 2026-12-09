@@ -281,6 +281,18 @@ class ObjectEphemeris:
         return rows[-1]
 
 
+def mpc_link(href):
+    """A link scraped from an MPC page, upgraded to https, or None unless it
+    points at MPC. It is both fetched and published on the board, so a
+    tampered page must not turn it into a javascript: URL or another host."""
+    if not href:
+        return None
+    href = href.strip()
+    if href.startswith("http://"):
+        href = "https://" + href[len("http://"):]
+    return href if href.startswith(config.ALLOWED_HOSTS) else None
+
+
 def from_lines(desig, lines, offsets_url=None, map_url=None,
                observations_url=None):
     """Rebuild from cached raw lines. Re-parsing is cheaper and far less
@@ -347,16 +359,16 @@ def parse(desig, html_text):
     for a in pre.find_all("a"):
         label = a.get_text(strip=True)
         if label == "Offsets" and offsets_url is None:
-            offsets_url = a.get("href")
+            offsets_url = mpc_link(a.get("href"))
         elif label == "Map" and map_url is None:
-            map_url = a.get("href")
+            map_url = mpc_link(a.get("href"))
         if offsets_url and map_url:
             break
 
     obs_url = None
     for a in soup.find_all("a"):
         if a.get_text(strip=True) == "observations":
-            obs_url = a.get("href")
+            obs_url = mpc_link(a.get("href"))
             break
 
     return ObjectEphemeris(desig, rows, offsets_url, map_url, obs_url)

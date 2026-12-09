@@ -569,7 +569,7 @@ def dynamic_svg(marks, moon=None, size=None, localt=None, site=None,
         if m["up"]:
             x, y = project(m["az"], m["alt"], cx, cy, radius)
             p.append(f'<a href="{escape(href(m["desig"]))}" class="mk {kind}" '
-                     f'data-desig="{m["desig"]}">')
+                     f'data-desig="{escape(m["desig"])}">')
             p.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5.5" '
                      f'fill="{colour}" fill-opacity=".9" '
                      f'stroke="{DISC_COLOUR}" stroke-width="1.2" '
@@ -581,7 +581,7 @@ def dynamic_svg(marks, moon=None, size=None, localt=None, site=None,
             p.append(f'<text x="{x + 9:.1f}" y="{y - 6:.1f}" fill="{colour}" '
                      f'font-size="9.5" font-family="monospace" '
                      f'class="mk-n">{m["index"]}</text>')
-            p.append(f'<title>{m["desig"]} &#8212; altitude {m["alt"]:.0f}&#176;, '
+            p.append(f'<title>{escape(m["desig"])} &#8212; altitude {m["alt"]:.0f}&#176;, '
                      f'azimuth {m["az"]:.0f}&#176;, V {m["vmag"]:.1f}, '
                      f'score {m["score"]}'
                      f'{_distance_phrase(m)}'
@@ -593,13 +593,13 @@ def dynamic_svg(marks, moon=None, size=None, localt=None, site=None,
             x1, y1 = _polar(cx, cy, radius + 8, m["az"])
             tx, ty = _polar(cx, cy, radius + 8, m["az"])
             p.append(f'<a href="{escape(href(m["desig"]))}" class="mk tick {kind}" '
-                     f'data-desig="{m["desig"]}">')
+                     f'data-desig="{escape(m["desig"])}">')
             p.append(f'<line x1="{x0:.1f}" y1="{y0:.1f}" x2="{x1:.1f}" '
                      f'y2="{y1:.1f}" stroke="{colour}" stroke-opacity=".75" '
                      f'stroke-width="2" class="mk-tick"/>')
             p.append(f'<circle cx="{tx:.1f}" cy="{ty:.1f}" r="7" fill="none" '
                      f'pointer-events="all"/>')
-            p.append(f'<title>{m["desig"]} &#8212; not yet up, first above '
+            p.append(f'<title>{escape(m["desig"])} &#8212; not yet up, first above '
                      f'{s.mpc_server_min_alt:.0f}&#176; at '
                      f'{_rise_label(m, fmt, fmtdt)} toward azimuth '
                      f'{m["az"]:.0f}&#176;</title>')

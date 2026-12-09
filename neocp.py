@@ -21,12 +21,20 @@ _MIN_TOKENS = 12
 # carry the site. See ephemeris.observations().
 
 
+# A NEOCP designation is a short run of letters and digits (e.g. C1JHP55,
+# P21xYzA). Anything else is refused: designations end up in HTML, SVG and
+# file paths of the published board, so they must never carry markup.
+DESIG_RE = re.compile(r"[A-Za-z0-9]{1,12}")
+
+
 def parse_neocp(text):
     """Parse neocp.txt content into a list of dicts."""
     rows = []
     for line in text.splitlines():
         tok = line.split()
         if len(tok) < _MIN_TOKENS:
+            continue
+        if not DESIG_RE.fullmatch(tok[0]):
             continue
         try:
             row = dict(
