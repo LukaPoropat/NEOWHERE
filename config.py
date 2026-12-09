@@ -81,6 +81,20 @@ NEOCP_CLASSES_MAX_AGE_S = 3600
 # and caught up in later cycles in which the list has changed, so neither a
 # cold start nor a burst of new astrometry asks MPC for everything at once.
 GAP_FILL_BACKLOG_PER_CYCLE = 5
+# The ephemeris step: MPC's confirmeph2 offers 1 h, 30 min, 10 min and 1 min
+# ("int" 0-3). Ten minutes matches the board's cadence. The price is MPC's
+# length limit: a reply holds at most EPHEMERIS_MAX_ROWS rows, which at ten
+# minutes is ten hours -- less than a December night for an object that stays
+# up. Such a capped ephemeris is topped up (one request, ephemeris only) once
+# it has less than EPHEMERIS_TOPUP_LEAD_S left; see update_neocp.needs_topup.
+EPHEMERIS_INT = 2
+EPHEMERIS_STEP_S = 600
+EPHEMERIS_MAX_ROWS = 60
+EPHEMERIS_TOPUP_LEAD_S = 3600
+# Top-ups per cycle: they also move ephemerides cached at an older step over
+# to this one, a few objects a cycle, so the change never reaches MPC as a
+# burst. Each is a single request.
+EPHEMERIS_TOPUP_PER_CYCLE = 6
 # One request at a time is slow when everything is due at once -- a cold
 # start, or the night's first cycle after a long backoff: about 7 s per
 # object. So a cycle stops starting new objects after this long and leaves

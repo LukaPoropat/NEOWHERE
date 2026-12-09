@@ -336,7 +336,8 @@ def _post(desig, timeout=None, site=None):
         config.EPHEMERIS_URL,
         data={"mb": -30, "mf": 30, "dl": -90, "du": 90, "nl": 0, "nu": 100,
               "sort": "d", "W": "j", "obj": desig, "Parallax": 1,
-              "obscode": s.obscode, "int": 1, "start": 0, "raty": "a",
+              "obscode": s.obscode, "int": config.EPHEMERIS_INT, "start": 0,
+              "raty": "a",
               "mot": "m", "dmot": "p", "out": "f", "sun": "x",
               "oalt": int(s.mpc_server_min_alt)},
         timeout=timeout or config.EPHEMERIS_TIMEOUT_S)

@@ -388,6 +388,12 @@ block, so:
   changed object gets its ephemeris, offsets, astrometry and gap-fill. The
   astrometry is how L01's own observations are noticed: the object is
   dropped as ALREADY_OBSERVED on the first cycle after MPC posts them.
+- **Ten-minute rows.** Ephemerides are asked for at a 10-minute step
+  (`EPHEMERIS_INT = 2`), in the same single request as before. MPC cuts a
+  reply at 60 rows, ten hours at that step, so an object that stays up longer
+  is topped up with one ephemeris-only request when it has under an hour
+  left. The same top-up moved the cached 30-minute ephemerides over: at most
+  `EPHEMERIS_TOPUP_PER_CYCLE` (6) a cycle, never a burst.
 - **Gap-fills.** These ephemerides only patch the altitude plot, so a cycle
   asks for at most 5. A cold start asks for none, and the rest are caught up
   in later changed cycles.

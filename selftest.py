@@ -1989,6 +1989,45 @@ def test_hostile_mpc_data_cannot_reach_the_page():
           src.count('st.pop("plan_path", None)') >= 2)
 
 
+def test_ten_minute_ephemerides_and_their_top_ups():
+    """Rows every ten minutes, from MPC itself; a reply MPC cut at its row
+    limit is topped up before it runs out; older entries move over a few
+    per cycle."""
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "ephemeris.py"), encoding="utf-8").read()
+    main = src.split("def _post(")[1].split("def parse(")[0]
+    gap = src.split("def _post_gap_fill(")[1].split("def fetch_gap_fill(")[0]
+    check("the board's ephemeris asks MPC for ten-minute rows",
+          '"int": config.EPHEMERIS_INT' in main and config.EPHEMERIS_INT == 2
+          and config.EPHEMERIS_STEP_S == 600)
+    check("the gap-fill keeps thirty minutes, so it still reaches a whole day",
+          '"int": 1' in gap)
+    now = 1_760_000_000.0
+    lines = ["x"] * config.EPHEMERIS_MAX_ROWS
+    base = {"lines": lines, "eph_step_s": 600, "fetched_ts": now - 9 * 3600,
+            "last_row_ts": now + 7200, "error": None}
+    nt = update_neocp.needs_topup
+    check("a capped ephemeris with hours left is left alone",
+          not nt(("s", base), now))
+    check("a capped one with under an hour left is topped up",
+          nt(("s", dict(base, last_row_ts=now + 1800)), now))
+    check("but not again straight after a top-up",
+          not nt(("s", dict(base, last_row_ts=now + 1800,
+                            fetched_ts=now - 60)), now))
+    check("an uncapped one is never topped up: it ends where the object does",
+          not nt(("s", dict(base, lines=lines[:20], last_row_ts=now + 60)),
+                 now))
+    check("an entry from the thirty-minute days moves over",
+          nt(("s", dict(base, eph_step_s=None)), now)
+          and nt(("s", {k: v for k, v in base.items() if k != "eph_step_s"}),
+                 now))
+    check("an entry MPC had nothing for is not asked again for that",
+          not nt(("s", dict(base, eph_step_s=None, lines=[])), now)
+          and not nt(("s", dict(base, eph_step_s=None, error="x")), now))
+    check("top-ups are rationed per cycle",
+          0 < config.EPHEMERIS_TOPUP_PER_CYCLE <= 10)
+
+
 def test_interpolate_clamps_to_the_right_end():
     """Past the end of a track, clamp to the LAST sample, not the first.
 
@@ -2207,7 +2246,7 @@ def test_cache_schema_forces_one_refetch():
                             "update_neocp.py")).read()
     aux = src.split("def _fetch_object")[1].split("def _run_site")[0]
     written = set(re.findall(r'^\s+"(\w+)":', aux, re.M))
-    expected = {"lines", "gap_fill_lines", "fetched_ts", "last_row_ts",
+    expected = {"lines", "gap_fill_lines", "fetched_ts", "eph_step_s", "last_row_ts",
                 "cache_schema", "offsets_url", "map_url", "observations_url",
                 "offsets", "scatteredness", "observed_from_site",
                 "discovery_code", "obs_codes", "obs_records", "error"}
@@ -5213,6 +5252,7 @@ def main():
                test_site, test_horizon_mask, test_analytic_matches_astropy,
                test_neocp_list_parse, test_neocp_info_column_collision,
                test_hostile_mpc_data_cannot_reach_the_page,
+               test_ten_minute_ephemerides_and_their_top_ups,
                test_ephemeris_row, test_ephemeris_azimuth_convention,
                test_exposure_rule, test_night_bounds, test_chronological_sort,
                test_upcoming_cards_look_forward, test_cache_signature_ignores_the_clock,
