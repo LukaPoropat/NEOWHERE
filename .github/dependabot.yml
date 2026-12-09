@@ -1,0 +1,13 @@
+# Keeps the pinned versions moving: requirements.lock and the action SHAs
+# in .github/workflows. Each update arrives as a pull request, where the
+# selftest workflow runs before anything is merged.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
