@@ -303,7 +303,10 @@ def from_lines(desig, lines, offsets_url=None, map_url=None,
             rows.append(Row(line))
         except (ValueError, IndexError):
             continue
-    return ObjectEphemeris(desig, rows, offsets_url, map_url, observations_url)
+    # A cache written before mpc_link existed may still hold http:// or
+    # worse; every link goes through the same check on the way back in.
+    return ObjectEphemeris(desig, rows, mpc_link(offsets_url),
+                           mpc_link(map_url), mpc_link(observations_url))
 
 
 def signature(target):

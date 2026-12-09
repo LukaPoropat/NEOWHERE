@@ -1943,6 +1943,12 @@ def test_hostile_mpc_data_cannot_reach_the_page():
           link("javascript:alert(1)") is None
           and link("https://evil.example/x") is None
           and link(" JavaScript:alert(1)") is None and link(None) is None)
+    cached = ephemeris.from_lines(
+        "C1JHP55", [], "http://cgi.minorplanetcenter.net/cgi-bin/o.cgi",
+        "javascript:alert(1)", "https://evil.example/obs")
+    check("links from an older cache are cleaned on the way back in",
+          cached.offsets_url == "https://cgi.minorplanetcenter.net/cgi-bin/o.cgi"
+          and cached.map_url is None and cached.observations_url is None)
     check("no plain-http host may be fetched",
           not any(h.startswith("http://") for h in config.ALLOWED_HOSTS))
 
