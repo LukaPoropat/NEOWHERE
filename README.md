@@ -333,7 +333,19 @@ at L01. "Night" is the board's own definition: the Sun below `sun_alt_max`
 (−15°). In December that is about 12:50 to 05:05 UTC, and in June about 16:55
 to 01:20 UTC.
 
-- The schedule runs every ten minutes, at :03, :13 and so on (`3-59/10`),
+- **Each run starts the next.** GitHub's schedule is best effort and, for
+  this repository, fired one run in its first nine hours. So the last job,
+  `next`, waits for the next :03/:13/... slot inside the window
+  (`python nightwindow.py --next-run`) and then starts the workflow again
+  with `workflow_dispatch`. After dawn it sleeps in steps of at most 5 h 40
+  min (a job may live six hours); a run that wakes in daylight stops at the
+  gate, sends nothing to MPC and sleeps on. If two chains meet (a push during
+  the night), the older steps aside at the next slot. A scheduled tick that
+  finds the chain running stops at the gate, so MPC still sees at most one
+  cycle per ten minutes. Runners spend most of their time asleep; that is
+  free for a public repository.
+- The schedule stays as the safety net that restarts a broken chain. It runs
+  every ten minutes, at :03, :13 and so on (`3-59/10`),
   away from the top of the hour, when GitHub delays and drops scheduled
   runs most. It covers the UTC hours a window can ever reach, `0-5,12-23`. Run `python nightwindow.py --cron-hours` to derive
   them, and the selftest checks that the cron line still covers every

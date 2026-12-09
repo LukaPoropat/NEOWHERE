@@ -155,6 +155,24 @@ def schedule(now=None, site=None):
             "next": next_start(now, site)}
 
 
+SLOT_S, SLOT_OFFSET_S = 600, 180     # runs start at :03, :13, ... UTC
+
+
+def _slot_at_or_after(t):
+    k = -(-(t - SLOT_OFFSET_S) // SLOT_S)          # ceiling division
+    return int(k * SLOT_S + SLOT_OFFSET_S)
+
+
+def next_run(now=None, site=None, lead_s=60):
+    """When the next update should start: the first :03/:13/... slot at
+    least `lead_s` ahead that lies in an update window."""
+    now = time.time() if now is None else now
+    slot = _slot_at_or_after(now + lead_s)
+    if is_open(slot, site):
+        return slot
+    return _slot_at_or_after(next_start(slot, site))
+
+
 def cron_hours(year_from, year_to, margin_s=900, site=None):
     """The UTC hours any window between the two years (inclusive) reaches,
     with `margin_s` either side, as a cron hour field such as "0-5,12-23"."""
@@ -203,6 +221,9 @@ def main(argv=None):
                     metavar="YEARS",
                     help="print the UTC hours any window reaches over "
                          "YEARS (default %(const)s), for the cron line")
+    ap.add_argument("--next-run", action="store_true",
+                    help="print when the next update should start, in Unix "
+                         "seconds (with --at, counted from that time)")
     args = ap.parse_args(argv)
 
     if args.cron_hours:
@@ -211,6 +232,9 @@ def main(argv=None):
         return 0
 
     now = _parse_at(args.at) if args.at else time.time()
+    if args.next_run:
+        print(next_run(now))
+        return 0
     s = schedule(now)
     if s["open"]:
         print(f"open: {_utc(now)} is in the update window, which closes at "

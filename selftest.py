@@ -4505,6 +4505,33 @@ def test_the_update_window():
           "17 12 * * 1" in crons and "actions/workflows/publish.yml/enable" in wf
           and "actions: write" in wf)
 
+    # The chain: each run starts the next at the next slot in the window.
+    nx = (wf.split("\n  next:\n")[1].split("\n  keepalive:")[0]
+          if "\n  next:\n" in wf else "")
+    check("a `next` job starts the following run itself",
+          "gh workflow run publish.yml" in nx and "actions: write" in nx
+          and "python3 nightwindow.py --next-run" in nx)
+    check("it runs after the gate whatever the publish job did, unless the "
+          "gate found the chain already alive",
+          "needs: [gate, publish]" in nx and "!cancelled()" in nx
+          and "needs.gate.outputs.dup != 'true'" in nx
+          and "dup=true" in wf)
+    check("it sleeps no longer than a job may live",
+          "cap=20400" in nx and int(re.search(r"timeout-minutes: (\d+)", nx)
+                                    .group(1)) * 60 > 20400 + 300)
+    check("and the older of two chains steps aside for the newer",
+          '.createdAt > \\"$mine\\"' in nx)
+    bad = []
+    for t in range(int(_utc_ts("2026-12-01T00:00:00")),
+                   int(_utc_ts("2026-12-03T00:00:00")), 437):
+        r = N.next_run(t)
+        if not (r >= t + 60 and r % 600 == 180 and N.is_open(r)):
+            bad.append((t, r))
+        elif N.is_open(t + 60) and r - t > 660 and N.is_open(r - 600):
+            bad.append((t, r))       # skipped an open slot
+    check("next_run gives the first :03/:13/... slot a minute ahead that is "
+          "inside a window", not bad, bad[:3])
+
     # Cheap: the standard library only, so it can run before pip install.
     probe = ("import sys; import nightwindow; "
              "bad = [m for m in ('numpy', 'astropy', 'flask', 'requests') "

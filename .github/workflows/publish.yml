@@ -54,8 +54,12 @@ jobs:
     if: github.event.schedule != '17 12 * * 1'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read  # to see whether the chain (job `next`) is already running
     outputs:
       open: ${{ steps.gate.outputs.open }}
+      dup: ${{ steps.gate.outputs.dup }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -66,13 +70,30 @@ jobs:
         env:
           # A push, or a manual run with "force", publishes regardless.
           FORCE: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.force) }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           if [ "$FORCE" = "true" ]; then
             echo "Gate bypassed: $GITHUB_EVENT_NAME."
             echo "open=true" >> "$GITHUB_OUTPUT"
-          else
-            python3 nightwindow.py
+            exit 0
           fi
+          # A scheduled tick while the chain is alive would be a second
+          # update in the same ten minutes -- twice the requests to MPC. While
+          # the chain runs there is always another run in progress (waiting in
+          # its `next` job) or queued (the one it started), so that is the test.
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            busy=$(gh run list --workflow publish.yml --limit 20 \
+                     --json databaseId,status \
+                     --jq "[.[] | select(.databaseId != $GITHUB_RUN_ID and .status != \"completed\")] | length")
+            if [ "${busy:-0}" -gt 0 ]; then
+              echo "The chain is already running; this scheduled tick adds nothing."
+              echo "open=false" >> "$GITHUB_OUTPUT"
+              echo "dup=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          python3 nightwindow.py
 
   publish:
     needs: gate
@@ -187,6 +208,60 @@ jobs:
       - id: deployment
         if: steps.first_try.outcome == 'failure'
         uses: actions/deploy-pages@v4
+
+  # The ten-minute cadence. GitHub's schedule is best effort, and for this
+  # repository it hardly fires at all: on the first night it started one run
+  # in nine hours. So each run starts the next itself. The `next` job waits
+  # for the next :03/:13/... slot inside the night's window and then starts
+  # this workflow again (workflow_dispatch is one of the two events the job's
+  # own token may trigger). After dawn the next slot is the evening's first,
+  # hours away; a job may live six hours, so it sleeps at most 5 h 40 min and
+  # then starts a run that finds the window still shut, publishes nothing,
+  # touches nothing at MPC, and only sleeps on. The chain therefore never
+  # ends, and MPC sees one cycle per ten minutes of the window and nothing
+  # outside it. The schedule stays as a safety net in case the chain breaks.
+  #
+  # Two chains can meet -- a push starts one while another is waiting. At the
+  # slot each looks for a newer run that is still going; the older steps
+  # aside and only the newest carries on. A scheduled tick that finds the
+  # chain alive stops at the gate (`dup`) and starts no chain of its own.
+  next:
+    needs: [gate, publish]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.dup != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      actions: write  # to start the next run (workflow_dispatch); nothing else
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Wait for the next slot in the window, then start the next run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          target=$(python3 nightwindow.py --next-run)
+          now=$(date -u +%s)
+          wait=$(( target - now ))
+          cap=20400   # 5 h 40 min, inside the job's six-hour limit
+          if [ "$wait" -gt "$cap" ]; then
+            echo "Next update at $(date -u -d "@$target" +%FT%TZ); waking at $(date -u -d "@$(( now + cap ))" +%FT%TZ) to hand on."
+            wait=$cap
+          else
+            echo "Next update at $(date -u -d "@$target" +%FT%TZ) (in ${wait}s)."
+          fi
+          sleep "$wait"
+          mine=$(gh run view "$GITHUB_RUN_ID" --json createdAt --jq .createdAt)
+          newer=$(gh run list --workflow publish.yml --limit 20                     --json databaseId,status,createdAt                     --jq "[.[] | select(.databaseId != $GITHUB_RUN_ID and .status != \"completed\" and .createdAt > \"$mine\")] | length")
+          if [ "${newer:-0}" -gt 0 ]; then
+            echo "A newer run is already going; it carries the chain on."
+            exit 0
+          fi
+          gh workflow run publish.yml --ref "$GITHUB_REF_NAME"
+          echo "Started the next run."
 
   # GitHub disables a scheduled workflow in a public repository after 60 days
   # without repository activity, and this one commits nothing -- there is no
