@@ -1989,6 +1989,35 @@ def test_hostile_mpc_data_cannot_reach_the_page():
           src.count('st.pop("plan_path", None)') >= 2)
 
 
+def test_altaz_of_the_filled_in_rows_matches_astropy():
+    """The rows between MPC's get their altitude and azimuth from their
+    position, so that formula is held to astropy over the whole sky."""
+    rng = np.random.default_rng(7)
+    ts = 1_797_200_000.0
+    ras, decs = rng.uniform(0, 360, 300), rng.uniform(-30, 85, 300)
+    ref = observability.altaz_batch(ras, decs, ts)
+    d_alt, d_az = [], []
+    for ra, dec, o in zip(ras, decs, ref):
+        if o["alt"] < 15:
+            continue
+        alt, az = ephemeris.altaz(ra, dec, ts)
+        d_alt.append(abs(alt - o["alt"]))
+        if o["alt"] < 88:
+            d_az.append(abs(((az - o["az"] + 180) % 360) - 180))
+    check("filled-in altitude within 0.05 deg of astropy",
+          d_alt and max(d_alt) < 0.05, max(d_alt or [0]))
+    check("and azimuth within 0.2 deg below 88 deg altitude",
+          d_az and max(d_az) < 0.2, max(d_az or [0]))
+
+    # The crosscheck must test MPC, not this code.
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "pipeline.py"), encoding="utf-8").read()
+    body = src.split("def crosscheck_all")[1]
+    check("the crosscheck reads MPC's own row, never a filled-in one",
+          't["mpc_row"]' in body and "interp_row" not in body
+          and "if not r.derived" in src)
+
+
 def test_ten_minute_ephemerides_and_their_top_ups():
     """MPC is asked for 30-minute rows, which reach a whole night; the board
     fills in 10-minute rows between them, close to MPC's own."""
@@ -3780,9 +3809,13 @@ def test_no_pointing_line_is_invented_across_a_gap():
     eph = ephemeris.ObjectEphemeris("GAPPY", first + second)
 
     inside = eph.interpolate_at(t0 + STEP / 2)
+    # Altitude is computed from the interpolated position (ephemeris.altaz),
+    # so these hand-made rows, whose altitudes match no position, only show
+    # that a row for that instant is produced.
     check("inside a run it still interpolates",
-          inside is not None and abs(inside.alt - 39.0) < 1e-6,
-          None if inside is None else inside.alt)
+          inside is not None and inside.ts == t0 + STEP / 2
+          and inside.derived,
+          None if inside is None else inside.ts)
 
     mid = eph.interpolate_at(t0 + HOLE / 2)
     check("in the hole it refuses instead of inventing a position",
@@ -5290,6 +5323,7 @@ def main():
                test_neocp_list_parse, test_neocp_info_column_collision,
                test_hostile_mpc_data_cannot_reach_the_page,
                test_ten_minute_ephemerides_and_their_top_ups,
+               test_altaz_of_the_filled_in_rows_matches_astropy,
                test_ephemeris_row, test_ephemeris_azimuth_convention,
                test_exposure_rule, test_night_bounds, test_chronological_sort,
                test_upcoming_cards_look_forward, test_cache_signature_ignores_the_clock,

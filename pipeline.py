@@ -149,6 +149,13 @@ def analyze(target, eph, orbit, now=None, site=None):
     target["offsets_url"] = eph.offsets_url if eph else None
 
     rows, report = usable_rows(eph, night_end, s) if eph else ([], {})
+    # MPC's own row nearest the pointing time, for crosscheck_all: the rows
+    # between MPC's are computed here, so checking one of them would only
+    # check this code against itself.
+    mpc_rows = [r for r in (eph.rows if eph else []) if not r.derived]
+    at_check = now + s.interpolate_ahead_s
+    target["mpc_row"] = (min(mpc_rows, key=lambda r: abs(r.ts - at_check))
+                         if mpc_rows else None)
     target["eph_rows_total"] = len(eph.rows) if eph else 0
     target["eph_rows_usable"] = len(rows)
     target["eph_report"] = report
@@ -263,8 +270,12 @@ def crosscheck_all(targets, at_ts, site=None):
 
     MPC stays the source of truth; this exists so a silent change in their
     page format surfaces as a flagged mismatch instead of quietly wrong sky
-    positions. Only rows genuinely interpolated to `at_ts` are compared --
-    rows clamped to the ends of an ephemeris refer to a different instant.
+    positions. So it checks MPC's own row nearest `at_ts` (pipeline stores it
+    as mpc_row), at that row's own time -- never one of the rows the board
+    fills in between MPC's, which are computed from the same parsed numbers
+    and would always agree. Position is judged as one angle on the sky, so a
+    target near the zenith, where MPC's whole-degree azimuth swings, is not
+    flagged for an azimuth that means nothing there.
     """
     for t in targets:
         t.setdefault("crosscheck", None)
@@ -272,31 +283,34 @@ def crosscheck_all(targets, at_ts, site=None):
         return targets
 
     todo = [t for t in targets
-            if t.get("interp_row") is not None
-            and abs(t["interp_row"].ts - at_ts) < 1.0]
-    if not todo:
-        return targets
+            if t.get("mpc_row") is not None
+            and abs(t["mpc_row"].ts - at_ts) <= config.MPC_STEP_S]
+    by_ts = {}
+    for t in todo:
+        by_ts.setdefault(t["mpc_row"].ts, []).append(t)
 
-    try:
-        ours = observability.altaz_batch(
-            [t["interp_row"].ra_deg for t in todo],
-            [t["interp_row"].dec_deg for t in todo], at_ts, _site(site))
-    except Exception as e:
-        for t in todo:
-            t["crosscheck"] = {"error": f"{type(e).__name__}: {e}"}
-        return targets
-
-    for t, o in zip(todo, ours):
-        row = t["interp_row"]
-        d_alt = abs(o["alt"] - row.alt)
-        d_az = abs(((o["az"] - row.az + 180) % 360) - 180)
-        d_moon = abs(o["moon_sep"] - row.moon_dist)
-        t["crosscheck"] = {
-            "d_alt": round(d_alt, 2), "d_az": round(d_az, 2),
-            "d_moon": round(d_moon, 2),
-            "alt_ours": round(o["alt"], 2), "az_ours": round(o["az"], 2),
-            "ok": (d_alt <= config.CROSSCHECK_ALT_TOL_DEG
-                   and d_az <= config.CROSSCHECK_AZ_TOL_DEG
-                   and d_moon <= config.CROSSCHECK_MOON_TOL_DEG),
-        }
+    for ts, group in by_ts.items():
+        try:
+            ours = observability.altaz_batch(
+                [t["mpc_row"].ra_deg for t in group],
+                [t["mpc_row"].dec_deg for t in group], ts, _site(site))
+        except Exception as e:
+            for t in group:
+                t["crosscheck"] = {"error": f"{type(e).__name__}: {e}"}
+            continue
+        for t, o in zip(group, ours):
+            row = t["mpc_row"]
+            d_alt = abs(o["alt"] - row.alt)
+            d_az = abs(((o["az"] - row.az + 180) % 360) - 180)
+            d_moon = abs(o["moon_sep"] - row.moon_dist)
+            sep = float(observability.angular_separation(
+                o["alt"], o["az"], row.alt, row.az))
+            t["crosscheck"] = {
+                "d_alt": round(d_alt, 2), "d_az": round(d_az, 2),
+                "d_sky": round(sep, 2), "d_moon": round(d_moon, 2),
+                "alt_ours": round(o["alt"], 2), "az_ours": round(o["az"], 2),
+                "ok": (d_alt <= config.CROSSCHECK_ALT_TOL_DEG
+                       and sep <= config.CROSSCHECK_AZ_TOL_DEG
+                       and d_moon <= config.CROSSCHECK_MOON_TOL_DEG),
+            }
     return targets

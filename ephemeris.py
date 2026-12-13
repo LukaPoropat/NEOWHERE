@@ -77,13 +77,14 @@ class Row:
 
     __slots__ = ("line", "ts", "ra_deg", "dec_deg", "elong", "vmag", "motion",
                  "pa", "az", "az_mpc", "alt", "sun_alt", "moon_phase",
-                 "moon_dist", "moon_alt", "flag")
+                 "moon_dist", "moon_alt", "flag", "derived")
 
     def __init__(self, line):
         p = line.split()
         if len(p) < _MIN_FIELDS:
             raise ValueError("short ephemeris row")
         self.line = line.rstrip()
+        self.derived = False   # True for the board's rows between MPC's
         self.ts = _to_unix_utc(p[0], p[1], p[2], p[3])
 
         self.ra_deg = (float(p[4]) + float(p[5]) / 60 + float(p[6]) / 3600) * 15.0
@@ -283,6 +284,41 @@ def _hermite(p0, p1, v0, v1, h, f):
             + (-2 * f3 + 3 * f2) * p1 + (f3 - f2) * h * v1)
 
 
+def altaz(ra_deg, dec_deg, ts, site=None):
+    """Compass alt/az of a topocentric J2000 position (MPC's, asked with
+    Parallax=1) at a Unix time: IAU 1976 precession to the date, then the
+    hour angle from mean sidereal time. Nutation, aberration and refraction
+    are left out -- together well under a tenth of a degree above the
+    board's altitude floor. Pure math, cheap enough for every row; the
+    selftest holds it to astropy.
+    """
+    s = _site(site)
+    jd = ts / 86400.0 + 2440587.5
+    t = (jd - 2451545.0) / 36525.0
+    zeta = math.radians((2306.2181 * t + 0.30188 * t * t) / 3600.0)
+    z = math.radians((2306.2181 * t + 1.09468 * t * t) / 3600.0)
+    theta = math.radians((2004.3109 * t - 0.42665 * t * t) / 3600.0)
+    ra0, de0 = math.radians(ra_deg), math.radians(dec_deg)
+    a = math.cos(de0) * math.sin(ra0 + zeta)
+    b = (math.cos(theta) * math.cos(de0) * math.cos(ra0 + zeta)
+         - math.sin(theta) * math.sin(de0))
+    c = (math.sin(theta) * math.cos(de0) * math.cos(ra0 + zeta)
+         + math.cos(theta) * math.sin(de0))
+    ra = math.atan2(a, b) + z
+    dec = math.asin(max(-1.0, min(1.0, c)))
+    gmst = (280.46061837 + 360.98564736629 * (jd - 2451545.0)
+            + 0.000387933 * t * t) % 360.0
+    ha = math.radians(gmst + s.lon_deg) - ra
+    lat = math.radians(s.lat_deg)
+    sin_alt = (math.sin(dec) * math.sin(lat)
+               + math.cos(dec) * math.cos(lat) * math.cos(ha))
+    alt = math.asin(max(-1.0, min(1.0, sin_alt)))
+    az = math.atan2(-math.cos(dec) * math.sin(ha),
+                    math.sin(dec) * math.cos(lat)
+                    - math.cos(dec) * math.sin(lat) * math.cos(ha))
+    return math.degrees(alt), math.degrees(az) % 360.0
+
+
 def between(a, b, ts):
     """A row at `ts` between two consecutive MPC rows.
 
@@ -290,22 +326,24 @@ def between(a, b, ts):
     motion at each end (rate and position angle), so it bends with the
     object's path rather than cutting the chord: for a target moving 4' a
     minute that is the difference between ~45" and a few arcseconds off
-    MPC's own 10-minute rows. Everything else -- altitude, azimuth, the Sun,
-    the Moon, brightness and rate -- changes slowly enough to blend linearly.
+    MPC's own 10-minute rows. Altitude and azimuth are computed from that
+    position (altaz); the Sun, the Moon, brightness and rate change slowly
+    enough to blend linearly.
     """
     span = b.ts - a.ts
     f = 0.0 if span == 0 else (ts - a.ts) / span
     out = Row(a.line)
+    out.derived = True
     out.ts = ts
-    out.alt = a.alt + (b.alt - a.alt) * f
-    # Azimuth wraps at 360; interpolate the short way round.
-    d_az = ((b.az - a.az + 180) % 360) - 180
-    out.az = (a.az + d_az * f) % 360
-    out.az_mpc = (out.az - 180.0) % 360.0
     (ra0, de0), (ra1, de1) = _rates(a), _rates(b)
     b_ra = a.ra_deg + (((b.ra_deg - a.ra_deg + 180) % 360) - 180)
     out.ra_deg = _hermite(a.ra_deg, b_ra, ra0, ra1, span, f) % 360.0
     out.dec_deg = _hermite(a.dec_deg, b.dec_deg, de0, de1, span, f)
+    # Altitude and azimuth from that position, not blended: a straight line
+    # between two rows cuts the corner of a pass near the zenith, where the
+    # azimuth swings through tens of degrees between rows.
+    out.alt, out.az = altaz(out.ra_deg, out.dec_deg, ts)
+    out.az_mpc = (out.az - 180.0) % 360.0
     out.vmag = a.vmag + (b.vmag - a.vmag) * f
     out.motion = a.motion + (b.motion - a.motion) * f
     out.pa = (a.pa + ((((b.pa - a.pa) + 180) % 360) - 180) * f) % 360.0
