@@ -1990,42 +1990,69 @@ def test_hostile_mpc_data_cannot_reach_the_page():
 
 
 def test_ten_minute_ephemerides_and_their_top_ups():
-    """Rows every ten minutes, from MPC itself; a reply MPC cut at its row
-    limit is topped up before it runs out; older entries move over a few
-    per cycle."""
-    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            "ephemeris.py"), encoding="utf-8").read()
+    """MPC is asked for 30-minute rows, which reach a whole night; the board
+    fills in 10-minute rows between them, close to MPC's own."""
+    import math
+    here = os.path.dirname(os.path.abspath(__file__))
+    src = open(os.path.join(here, "ephemeris.py"), encoding="utf-8").read()
     main = src.split("def _post(")[1].split("def parse(")[0]
-    gap = src.split("def _post_gap_fill(")[1].split("def fetch_gap_fill(")[0]
-    check("the board's ephemeris asks MPC for ten-minute rows",
-          '"int": config.EPHEMERIS_INT' in main and config.EPHEMERIS_INT == 2
-          and config.EPHEMERIS_STEP_S == 600)
-    check("the gap-fill keeps thirty minutes, so it still reaches a whole day",
-          '"int": 1' in gap)
+    check("MPC is asked for 30-minute rows: at 10 its reply ends after ten "
+          "hours, often before the night begins",
+          '"int": config.EPHEMERIS_INT' in main and config.EPHEMERIS_INT == 1
+          and config.MPC_STEP_S == 1800 and config.EPHEMERIS_STEP_S == 600)
+
+    # Recorded 13 December 2026: the fastest target of the night, asked at
+    # both steps. Our rows between MPC's 30-minute ones against MPC's own.
+    rec = json.load(open(os.path.join(here, "testdata",
+                                      "mpc_c46zw91_30_and_10min.json")))
+    dense = {r.ts: r for r in ephemeris.from_lines(rec["desig"],
+                                                   rec["30"]).rows}
+    errs, alts = [], []
+    for line in rec["10"]:
+        m = ephemeris.Row(line)
+        d = dense.get(m.ts)
+        if d is None:
+            continue
+        errs.append(math.hypot(
+            (d.ra_deg - m.ra_deg) * math.cos(math.radians(m.dec_deg)),
+            d.dec_deg - m.dec_deg) * 3600)
+        alts.append(abs(d.alt - m.alt))
+    check("the board's rows are every ten minutes",
+          len(errs) >= 50 and all(b.ts - a.ts == 600 for a, b in zip(
+              sorted(dense.values(), key=lambda r: r.ts)[:6],
+              sorted(dense.values(), key=lambda r: r.ts)[1:7])), len(errs))
+    check("and within 3 arcsec of MPC's own 10-minute positions",
+          errs and max(errs) < 3.0, max(errs or [0]))
+    check("with altitude within MPC's whole-degree rounding",
+          alts and max(alts) <= 1.0, max(alts or [0]))
+    check("the 30-minute reply reaches past the 10-minute one",
+          ephemeris.Row(rec["30"][-1]).ts > ephemeris.Row(rec["10"][-1]).ts)
+
+    # A hole (the object below the floor) stays a hole.
+    a, b = ephemeris.Row(rec["30"][0]), ephemeris.Row(rec["30"][1])
+    far = ephemeris.Row(rec["30"][2]); far.ts = b.ts + 6 * 3600
+    filled = ephemeris.densify([a, b, far])
+    check("no rows are invented across a hole",
+          not any(b.ts < r.ts < far.ts for r in filled)
+          and sum(a.ts < r.ts < b.ts for r in filled) == 2)
+
     now = 1_760_000_000.0
-    lines = ["x"] * config.EPHEMERIS_MAX_ROWS
-    base = {"lines": lines, "eph_step_s": 600, "fetched_ts": now - 9 * 3600,
-            "last_row_ts": now + 7200, "error": None}
     nt = update_neocp.needs_topup
-    check("a capped ephemeris with hours left is left alone",
-          not nt(("s", base), now))
-    check("a capped one with under an hour left is topped up",
-          nt(("s", dict(base, last_row_ts=now + 1800)), now))
-    check("but not again straight after a top-up",
-          not nt(("s", dict(base, last_row_ts=now + 1800,
-                            fetched_ts=now - 60)), now))
-    check("an uncapped one is never topped up: it ends where the object does",
-          not nt(("s", dict(base, lines=lines[:20], last_row_ts=now + 60)),
-                 now))
-    check("an entry from the thirty-minute days moves over",
-          nt(("s", dict(base, eph_step_s=None)), now)
-          and nt(("s", {k: v for k, v in base.items() if k != "eph_step_s"}),
-                 now))
-    check("an entry MPC had nothing for is not asked again for that",
-          not nt(("s", dict(base, eph_step_s=None, lines=[])), now)
-          and not nt(("s", dict(base, eph_step_s=None, error="x")), now))
-    check("top-ups are rationed per cycle",
-          0 < config.EPHEMERIS_TOPUP_PER_CYCLE <= 10)
+    base = {"lines": ["x"], "fetched_ts": now - 3600, "last_row_ts": now,
+            "error": None}
+    check("entries fetched at 10 minutes are fetched again, even empty ones",
+          nt(("s", dict(base, eph_step_s=600)), now)
+          and nt(("s", dict(base, eph_step_s=600, lines=[])), now))
+    check("30-minute entries, old or new, are left alone",
+          not nt(("s", dict(base, eph_step_s=1800)), now)
+          and not nt(("s", base), now))
+    check("repairs are rationed per cycle",
+          0 < config.EPHEMERIS_TOPUP_PER_CYCLE <= 12)
+
+    usrc = open(os.path.join(here, "update_neocp.py"), encoding="utf-8").read()
+    check("a clean cycle clears the last cycle's error",
+          'db.clear_meta(conn, "last_error", site=site)' in usrc.split(
+              'db.set_meta(conn, "last_update_ok", "1", site=site)')[1][:300])
 
 
 def test_interpolate_clamps_to_the_right_end():

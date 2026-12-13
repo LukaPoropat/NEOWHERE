@@ -129,28 +129,18 @@ def needs_refetch(entry, target, now):
 
 
 def needs_topup(entry, now):
-    """Whether a cached ephemeris wants a fresh copy of the rows alone (one
-    request; the astrometry and offsets stay as they are).
-
-    Two cases, both about the rows rather than the object:
-    - it was fetched at another step (before the move to ten minutes), or
-    - MPC cut it at its row limit and it has under an hour left. Waiting for
-      it to run out (needs_refetch, reason 2) would leave the plan with no
-      pointable line until the next cycle.
+    """Whether a cached ephemeris was fetched at another step than
+    config.MPC_STEP_S -- in practice, during the days the board asked MPC for
+    10-minute rows, whose ten-hour reach often missed the night entirely. Such
+    an entry is fetched again, rows only (one request); astrometry and
+    offsets stay as they are. Entries from before the step was recorded
+    (no eph_step_s) were 30-minute fetches and are fine.
     """
     if entry is None:
         return False
     payload = entry[1]
-    if payload.get("error") or not payload.get("lines"):
-        return False
-    if payload.get("eph_step_s") != config.EPHEMERIS_STEP_S:
-        return True
-    last = payload.get("last_row_ts")
-    capped = len(payload["lines"]) >= config.EPHEMERIS_MAX_ROWS
-    return (capped and last is not None
-            and last - now < config.EPHEMERIS_TOPUP_LEAD_S
-            and now - (payload.get("fetched_ts") or 0)
-            > config.EPHEMERIS_REFETCH_BACKOFF_S)
+    step = payload.get("eph_step_s")
+    return step is not None and step != config.MPC_STEP_S
 
 
 def _topup(entry, desig, site, now):
@@ -161,7 +151,7 @@ def _topup(entry, desig, site, now):
         # Keep what we had; try again only after the backoff.
         return sig, dict(payload, fetched_ts=now)
     return sig, dict(payload, lines=[r.line for r in e.rows],
-                     fetched_ts=now, eph_step_s=config.EPHEMERIS_STEP_S,
+                     fetched_ts=now, eph_step_s=config.MPC_STEP_S,
                      last_row_ts=max(r.ts for r in e.rows),
                      map_url=e.map_url or payload.get("map_url"),
                      offsets_url=e.offsets_url or payload.get("offsets_url"))
@@ -419,7 +409,7 @@ def _fetch_object(t, site, now, gap_fill=True):
         # these are what let is_stale() notice an ephemeris that has run
         # out of night without waiting for new astrometry to arrive.
         "fetched_ts": now,
-        "eph_step_s": config.EPHEMERIS_STEP_S,
+        "eph_step_s": config.MPC_STEP_S,
         "last_row_ts": max((r.ts for r in e.rows), default=None),
         "cache_schema": ephemeris.CACHE_SCHEMA,
         "offsets_url": e.offsets_url,
@@ -533,14 +523,11 @@ def _run_site(conn, site, base, orbits, now, quiet=False):
                             config.MPC_FETCH_BUDGET_S, deferred, len(stale))
             break
         keep(t["desig"], _fetch_object(t, site, now, gap_fill=i < budget))
-    # Top-ups: capped ephemerides about to run out first, then ones still at
-    # an older step, a few per cycle.
+    # Repairs of entries fetched at another step, a few per cycle.
     if not deferred:
         due = [t["desig"] for t in candidates
                if t["desig"] not in stale_desigs
                and needs_topup(cache.get(t["desig"]), now)]
-        due.sort(key=lambda d: cache[d][1].get("eph_step_s")
-                 != config.EPHEMERIS_STEP_S)
         for d in due[:config.EPHEMERIS_TOPUP_PER_CYCLE]:
             if mpchttp.clock() >= deadline:
                 break
@@ -640,6 +627,9 @@ def _run_site(conn, site, base, orbits, now, quiet=False):
     db.set_meta(conn, "last_update_observable", n_obs, site=site)
     db.set_meta(conn, "last_update_timings", json.dumps(timings), site=site)
     db.set_meta(conn, "last_update_ok", "1", site=site)
+    # A clean cycle ends whatever trouble the last one reported; left in
+    # place, the board kept showing a long-over MPC timeout beside "ok".
+    db.clear_meta(conn, "last_error", site=site)
     db.set_meta(conn, "night", night, site=site)
     db.set_meta(conn, "crosscheck_mismatches", mismatches, site=site)
     if plan_path:

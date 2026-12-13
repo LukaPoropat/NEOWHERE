@@ -696,6 +696,14 @@ def set_meta(conn, key, value, site=None):
             (site_id, key, str(value)))
 
 
+def clear_meta(conn, key, site=None):
+    """Forget a key; `site` as in set_meta."""
+    site_id = 0 if site is None else site.id
+    with conn:
+        conn.execute("DELETE FROM meta WHERE site_id=? AND key=?",
+                     (site_id, key))
+
+
 def get_meta(conn, key, default=None, site=None):
     """Read a key. `site` None means the deployment rather than L01; see
     set_meta."""

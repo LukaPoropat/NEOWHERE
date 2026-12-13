@@ -12,6 +12,7 @@ observations actually change the solution.
 """
 
 import calendar
+import math
 import datetime as dt
 import re
 
@@ -262,23 +263,80 @@ class ObjectEphemeris:
                     return b
                 if b.ts - a.ts > step:
                     return None
-                span = b.ts - a.ts
-                f = 0.0 if span == 0 else (ts - a.ts) / span
-                out = Row(a.line)
-                out.ts = ts
-                out.alt = a.alt + (b.alt - a.alt) * f
-                # Azimuth wraps at 360; interpolate the short way round.
-                d_az = ((b.az - a.az + 180) % 360) - 180
-                out.az = (a.az + d_az * f) % 360
-                out.az_mpc = (out.az - 180.0) % 360.0
-                out.ra_deg = a.ra_deg + (((b.ra_deg - a.ra_deg + 180) % 360) - 180) * f
-                out.dec_deg = a.dec_deg + (b.dec_deg - a.dec_deg) * f
-                out.vmag = a.vmag + (b.vmag - a.vmag) * f
-                out.motion = a.motion + (b.motion - a.motion) * f
-                out.sun_alt = a.sun_alt + (b.sun_alt - a.sun_alt) * f
-                out.moon_dist = a.moon_dist + (b.moon_dist - a.moon_dist) * f
+                out = between(a, b, ts)
                 return out
         return rows[-1]
+
+
+def _rates(r):
+    """MPC's sky motion of a row as (d RA, d Dec) in degrees per second."""
+    m = r.motion / 3600.0 / 60.0               # "/min -> deg/s
+    pa = math.radians(r.pa)
+    cosd = math.cos(math.radians(r.dec_deg)) or 1e-9
+    return m * math.sin(pa) / cosd, m * math.cos(pa)
+
+
+def _hermite(p0, p1, v0, v1, h, f):
+    """Cubic Hermite between two samples h seconds apart, at fraction f."""
+    f2, f3 = f * f, f * f * f
+    return ((2 * f3 - 3 * f2 + 1) * p0 + (f3 - 2 * f2 + f) * h * v0
+            + (-2 * f3 + 3 * f2) * p1 + (f3 - f2) * h * v1)
+
+
+def between(a, b, ts):
+    """A row at `ts` between two consecutive MPC rows.
+
+    The position follows a cubic through both rows using MPC's own sky
+    motion at each end (rate and position angle), so it bends with the
+    object's path rather than cutting the chord: for a target moving 4' a
+    minute that is the difference between ~45" and a few arcseconds off
+    MPC's own 10-minute rows. Everything else -- altitude, azimuth, the Sun,
+    the Moon, brightness and rate -- changes slowly enough to blend linearly.
+    """
+    span = b.ts - a.ts
+    f = 0.0 if span == 0 else (ts - a.ts) / span
+    out = Row(a.line)
+    out.ts = ts
+    out.alt = a.alt + (b.alt - a.alt) * f
+    # Azimuth wraps at 360; interpolate the short way round.
+    d_az = ((b.az - a.az + 180) % 360) - 180
+    out.az = (a.az + d_az * f) % 360
+    out.az_mpc = (out.az - 180.0) % 360.0
+    (ra0, de0), (ra1, de1) = _rates(a), _rates(b)
+    b_ra = a.ra_deg + (((b.ra_deg - a.ra_deg + 180) % 360) - 180)
+    out.ra_deg = _hermite(a.ra_deg, b_ra, ra0, ra1, span, f) % 360.0
+    out.dec_deg = _hermite(a.dec_deg, b.dec_deg, de0, de1, span, f)
+    out.vmag = a.vmag + (b.vmag - a.vmag) * f
+    out.motion = a.motion + (b.motion - a.motion) * f
+    out.pa = (a.pa + ((((b.pa - a.pa) + 180) % 360) - 180) * f) % 360.0
+    out.elong = a.elong + (b.elong - a.elong) * f
+    out.sun_alt = a.sun_alt + (b.sun_alt - a.sun_alt) * f
+    out.moon_dist = a.moon_dist + (b.moon_dist - a.moon_dist) * f
+    out.moon_alt = a.moon_alt + (b.moon_alt - a.moon_alt) * f
+    return out
+
+
+def densify(rows, step_s=None):
+    """MPC's rows with the rows between them filled in every `step_s`.
+
+    Only between consecutive rows one MPC step apart: a longer gap is a
+    hole (the object below the altitude floor) and is left a hole.
+    """
+    step_s = step_s or config.EPHEMERIS_STEP_S
+    rows = sorted(rows, key=lambda r: r.ts)
+    if len(rows) < 2:
+        return rows
+    usual = config.MPC_STEP_S
+    out = []
+    for a, b in zip(rows, rows[1:]):
+        out.append(a)
+        if b.ts - a.ts <= usual:
+            t = a.ts + step_s
+            while t < b.ts:
+                out.append(between(a, b, t))
+                t += step_s
+    out.append(rows[-1])
+    return out
 
 
 def mpc_link(href):
@@ -303,6 +361,9 @@ def from_lines(desig, lines, offsets_url=None, map_url=None,
             rows.append(Row(line))
         except (ValueError, IndexError):
             continue
+    # MPC's 30-minute rows, with the board's 10-minute rows between them
+    # (see config.EPHEMERIS_INT).
+    rows = densify(rows)
     # A cache written before mpc_link existed may still hold http:// or
     # worse; every link goes through the same check on the way back in.
     return ObjectEphemeris(desig, rows, mpc_link(offsets_url),
