@@ -213,17 +213,28 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           sleep 30
+          # A new deploy is refused while another run's deploy is still
+          # going through Pages' own stages (CDN purge included); the
+          # environment's status says "success" well before that. So read
+          # Pages' state for the recent deployments of other runs and wait
+          # until none is short of an end state, six minutes at most.
+          shas=""
+          for id in $(gh api "repos/$GH_REPO/deployments?environment=github-pages&per_page=5" --jq '.[].id'); do
+            log=$(gh api "repos/$GH_REPO/deployments/$id/statuses?per_page=1" --jq '.[0].log_url // ""')
+            case "$log" in *"/actions/runs/$GITHUB_RUN_ID/"*) continue ;; esac
+            shas="$shas $(gh api "repos/$GH_REPO/deployments/$id" --jq .sha)"
+          done
           for i in $(seq 1 22); do
-            busy=0
-            for id in $(gh api "repos/$GH_REPO/deployments?environment=github-pages&per_page=5" --jq '.[].id'); do
-              # "<state> <log url>"; this run's own deployment is skipped.
-              st=$(gh api "repos/$GH_REPO/deployments/$id/statuses?per_page=1" \
-                     --jq '.[0] | "\(.state) \(.log_url)"')
-              case "$st" in *"/actions/runs/$GITHUB_RUN_ID/"*) continue ;; esac
-              case "${st%% *}" in in_progress|queued|pending) busy=1 ;; esac
+            busy=""
+            for sha in $(echo $shas | tr ' ' '\n' | sort -u); do
+              state=$(gh api "repos/$GH_REPO/pages/deployments/$sha" --jq '.status // ""' 2>/dev/null || true)
+              case "$state" in
+                ""|succeed|deployment_cancelled|deployment_failed|deployment_content_failed|deployment_attempt_error|deployment_lost) ;;
+                *) busy="${sha:0:7} is '$state'" ;;
+              esac
             done
-            [ "$busy" = 0 ] && break
-            echo "Another Pages deployment is still in progress; waiting."
+            [ -z "$busy" ] && break
+            echo "Waiting: the deploy of $busy."
             sleep 15
           done
 
