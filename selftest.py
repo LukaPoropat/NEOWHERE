@@ -2046,6 +2046,16 @@ def test_ten_minute_ephemerides_and_their_top_ups():
     check("30-minute entries, old or new, are left alone",
           not nt(("s", dict(base, eph_step_s=1800)), now)
           and not nt(("s", base), now))
+    miss = dict(base, eph_step_s=1800, scatteredness=None,
+                offsets_url="https://cgi.minorplanetcenter.net/x")
+    check("an entry whose offsets came back empty is asked for them again",
+          nt(("s", miss), now))
+    check("but not within the backoff of the last try",
+          not nt(("s", dict(miss, topup_tried_ts=now - 60)), now)
+          and nt(("s", dict(miss, topup_tried_ts=now - 3600)), now))
+    check("an entry with offsets, or with no offsets link, is left alone",
+          not nt(("s", dict(miss, scatteredness=[3, 2])), now)
+          and not nt(("s", dict(miss, offsets_url=None)), now))
     check("repairs are rationed per cycle",
           0 < config.EPHEMERIS_TOPUP_PER_CYCLE <= 12)
 

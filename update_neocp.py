@@ -128,33 +128,60 @@ def needs_refetch(entry, target, now):
         config.EPHEMERIS_REFETCH_BACKOFF_S
 
 
-def needs_topup(entry, now):
-    """Whether a cached ephemeris was fetched at another step than
-    config.MPC_STEP_S -- in practice, during the days the board asked MPC for
-    10-minute rows, whose ten-hour reach often missed the night entirely. Such
-    an entry is fetched again, rows only (one request); astrometry and
-    offsets stay as they are. Entries from before the step was recorded
-    (no eph_step_s) were 30-minute fetches and are fine.
-    """
-    if entry is None:
-        return False
-    payload = entry[1]
+def _wrong_step(payload):
     step = payload.get("eph_step_s")
     return step is not None and step != config.MPC_STEP_S
 
 
+def _missing_offsets(payload):
+    return (payload.get("scatteredness") is None
+            and bool(payload.get("offsets_url")) and bool(payload.get("lines"))
+            and not payload.get("error"))
+
+
+def needs_topup(entry, now):
+    """Whether a cached entry wants one part of it asked for again, without
+    the full refetch that new astrometry brings:
+
+    - rows fetched at another step than config.MPC_STEP_S -- in practice
+      during the days the board asked MPC for 10-minute rows, whose ten-hour
+      reach often missed the night entirely (no eph_step_s means an older
+      30-minute fetch, which is fine);
+    - no offsets although MPC links them: the fetch came back empty, and the
+      object would stay on the board with its scatter unknown, never judged
+      TOO_SCATTERED.
+
+    Each costs one request, and an entry is not asked again within
+    EPHEMERIS_REFETCH_BACKOFF_S of the last try, so a page MPC keeps
+    failing to serve is not requested every cycle.
+    """
+    if entry is None:
+        return False
+    payload = entry[1]
+    if now - (payload.get("topup_tried_ts") or 0) < \
+            config.EPHEMERIS_REFETCH_BACKOFF_S:
+        return False
+    return _wrong_step(payload) or _missing_offsets(payload)
+
+
 def _topup(entry, desig, site, now):
-    """The rows of one ephemeris fetched again; everything else kept."""
+    """Ask again for what needs_topup found missing; keep everything else."""
     sig, payload = entry
-    e = ephemeris.fetch(desig, site=site)
-    if e.error or not e.rows:
-        # Keep what we had; try again only after the backoff.
-        return sig, dict(payload, fetched_ts=now)
-    return sig, dict(payload, lines=[r.line for r in e.rows],
-                     fetched_ts=now, eph_step_s=config.MPC_STEP_S,
-                     last_row_ts=max(r.ts for r in e.rows),
-                     map_url=e.map_url or payload.get("map_url"),
-                     offsets_url=e.offsets_url or payload.get("offsets_url"))
+    payload = dict(payload, topup_tried_ts=now)
+    if _wrong_step(payload):
+        e = ephemeris.fetch(desig, site=site)
+        if not e.error and e.rows:
+            payload.update(lines=[r.line for r in e.rows], fetched_ts=now,
+                           eph_step_s=config.MPC_STEP_S,
+                           last_row_ts=max(r.ts for r in e.rows),
+                           map_url=e.map_url or payload.get("map_url"),
+                           offsets_url=e.offsets_url
+                           or payload.get("offsets_url"))
+    elif _missing_offsets(payload):
+        pts = ephemeris.offsets(payload["offsets_url"])
+        if pts:
+            payload.update(offsets=pts, scatteredness=ephemeris.spread(pts))
+    return sig, payload
 
 
 def _score_new_objects(conn, cache):
