@@ -109,6 +109,7 @@ jobs:
       contents: read
       pages: write
       id-token: write
+      deployments: read  # to wait out another run's deploy before retrying
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url || steps.first_try.outputs.page_url }}
@@ -195,16 +196,36 @@ jobs:
           path: _site
           retention-days: 1
 
-      # GitHub sometimes can't find the package it was just handed ("No
-      # artifacts named github-pages"): a second try half a minute later goes
-      # through.
+      # Two things make a first deploy fail now and then, both passing:
+      # GitHub can't yet find the package it was just handed ("No artifacts
+      # named github-pages"), or the run before is still deploying ("in
+      # progress deployment" -- seen when a push lands next to the chain's
+      # own run). So: wait until no other Pages deployment is in progress (at
+      # most six minutes, and at least half a minute), then try once more.
       - id: first_try
         if: steps.update.outputs.code == '0'
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
         continue-on-error: true
 
       - if: steps.first_try.outcome == 'failure'
-        run: sleep 30
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sleep 30
+          for i in $(seq 1 22); do
+            busy=0
+            for id in $(gh api "repos/$GH_REPO/deployments?environment=github-pages&per_page=5" --jq '.[].id'); do
+              # "<state> <log url>"; this run's own deployment is skipped.
+              st=$(gh api "repos/$GH_REPO/deployments/$id/statuses?per_page=1" \
+                     --jq '.[0] | "\(.state) \(.log_url)"')
+              case "$st" in *"/actions/runs/$GITHUB_RUN_ID/"*) continue ;; esac
+              case "${st%% *}" in in_progress|queued|pending) busy=1 ;; esac
+            done
+            [ "$busy" = 0 ] && break
+            echo "Another Pages deployment is still in progress; waiting."
+            sleep 15
+          done
 
       - id: deployment
         if: steps.first_try.outcome == 'failure'
